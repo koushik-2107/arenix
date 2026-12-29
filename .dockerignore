@@ -1,0 +1,13 @@
+build/
+build-san/
+build-clang/
+studio/target/
+studio/frontend/node_modules/
+studio/dist/
+.git/
+.agents/
+docs/
+scripts/
+*.md
+*.tmp.*
+.gitignore

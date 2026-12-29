@@ -1,0 +1,32 @@
+# Arenix Studio — Threat Model & Security Controls
+
+## 1. Security Objective
+Ensure **Arenix Studio** and its telemetry snapshots are strictly **local-only**, **single-user isolated**, and **unreachable by third-party networks or other OS users**, while keeping zero external runtime dependencies.
+
+## 2. Assets & Trust Boundaries
+- **Assets**: Local memory telemetry snapshots (`/tmp/arenix-<uid>/*.json`), host `/proc/meminfo` summary, local benchmark execution (`arenix-bench`, `arenix-stat`), and the browser dashboard session.
+- **Trust boundaries**:
+  1. Network interface → `arenix-studio` TCP listener.
+  2. Browser JS / cross-origin tabs → `arenix-studio` HTTP endpoints.
+  3. Local multi-user filesystem → `/tmp/arenix-<uid>/`.
+  4. HTTP JSON parameters → subprocess arguments (`Command::new`).
+
+## 3. Abuse Cases & Mitigations
+
+| Abuse Case | Mitigation | Verification |
+| :--- | :--- | :--- |
+| External LAN / WAN access | `validate_loopback_ip()` rejects any non-loopback IP (`0.0.0.0`, `::`, LAN IPs). Default bind is `127.0.0.1`. | Rust test `rejects_non_loopback_bind` |
+| Unauthorized local HTTP caller | 256-bit random token from `/dev/urandom` checked with constant-time `ct_eq`; default-deny on all `/api/*` and `/app.js`. | Rust test `http_security_negative_and_positive_flow` |
+| Token leaked in URL / browser history | `GET /?token=<hex>` exchanges token for `HttpOnly; SameSite=Strict; Path=/` cookie and `302` redirects to `/`. | Rust test `http_security_negative_and_positive_flow` |
+| DNS rebinding | Strict `Host` allowlist (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`). | Rust tests `host_and_origin_guards` & HTTP `403` |
+| Cross-site request forgery (CSRF) | `Origin` + `Sec-Fetch-Site` checks on `POST` + `SameSite=Strict` cookie. | Rust tests `host_and_origin_guards` & HTTP `403` |
+| XSS / third-party CDN exfiltration | Zero external scripts/fonts/CDNs; DOM built with `textContent` / `createElementNS` (no `innerHTML`); strict `CSP: default-src 'none'; script-src 'self'; style-src 'self'`. | Header assertion + browser console check |
+| Shell / argument injection | Zero shell execution; `Command::new(...).args(...)` with strict allowlists (`all\|a..f`, `none\|fixed\|geometric2x`) and clamped numeric ranges. | Rust test `allowlists_and_filename_checks` |
+| Path traversal / symlink attacks | C++ telemetry checks `lstat`, rejects `..`, uses `O_NOFOLLOW`, `0700` dir, `0600` file, atomic rename. Rust verifies owner UID, non-symlink, regular file, max `512 KiB`. | C++ test `test_telemetry_and_security` + Rust `is_safe_filename` |
+| Orphaned child processes | `arenix-stat` supports `--exit-with-parent` and exits when parent `arenix-studio` terminates; `POST /api/session/stop` kills and reaps immediately. | Live runtime check |
+| Container escape / host memory exposure | Non-root user (`1000:1000`), `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, NO `--privileged`, NO `/dev/mem`; `arenix-bench` and `arenix-stat` run with `network_mode: "none"`. | `docker inspect` + Compose config |
+| Slowloris / oversized body DoS | 5s socket read/write timeouts, max 64 headers, max `8 KiB` header line, max `64 KiB` body, mutex guarding one benchmark at a time. | Code review in `studio/src/http.rs` |
+
+## 4. Residual Risks
+- Local `root` or the same OS user running privileged inspection can always read local user memory/processes (by OS design).
+- Plain HTTP on loopback does not use TLS (acceptable for `127.0.0.1`-only single-user tools; never tunnel this port to untrusted networks).

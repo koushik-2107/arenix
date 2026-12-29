@@ -1,0 +1,262 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <new>
+#include <utility>
+
+namespace arenix {
+
+enum class GrowthPolicy {
+    None,        // Fail (return nullptr) when initial capacity is exhausted
+    Fixed,       // Allocate additional blocks of the same initial capacity
+    Geometric2x  // Double block capacity on each growth, capped at max_block_size
+};
+
+enum class ResetPolicy {
+    RetainBlocks,       // Keep backing blocks for O(1) steady-state loop reuse
+    ReleaseExtraBlocks  // Free all blocks after head on reset to return RAM to OS
+};
+
+struct Stats {
+    std::size_t initial_capacity = 0;
+    std::size_t total_capacity = 0;
+    std::size_t used_bytes = 0;
+    std::size_t remaining_bytes = 0;
+    std::size_t peak_bytes = 0;
+    std::size_t alignment_padding = 0;
+    std::size_t allocation_requests = 0;
+    std::size_t successful_allocations = 0;
+    std::size_t failed_allocations = 0;
+    std::size_t growth_events = 0;
+    std::size_t active_blocks = 0;
+    std::size_t oversized_blocks = 0;
+    std::size_t released_blocks = 0;
+    std::size_t checkpoints_created = 0;
+    std::size_t rollbacks = 0;
+    std::size_t reset_count = 0;
+};
+
+struct BlockSnapshot {
+    std::size_t index = 0;
+    std::uintptr_t base_addr = 0;
+    std::size_t capacity = 0;
+    std::size_t offset = 0;
+    std::size_t alignment_padding = 0;
+    bool is_current = false;
+    bool is_oversized = false;
+};
+
+struct Block {
+    std::uint8_t* data = nullptr;
+    std::size_t capacity = 0;
+    std::size_t offset = 0;
+    std::size_t padding_bytes = 0;
+    bool is_oversized = false;
+    Block* next = nullptr;
+};
+
+struct Checkpoint {
+    const void* owner = nullptr;
+    Block* block = nullptr;
+    std::size_t offset = 0;
+    std::size_t used_bytes = 0;
+    std::size_t alignment_padding = 0;
+    std::size_t reset_epoch = 0;
+};
+
+enum class EventKind : std::uint8_t {
+    Init = 0,
+    Growth,
+    Oversized,
+    Checkpoint,
+    Rollback,
+    Reset,
+    Oom
+};
+
+struct RegionEvent {
+    std::uint64_t seq = 0;
+    EventKind kind = EventKind::Init;
+    std::size_t bytes = 0;
+    std::size_t blocks = 0;
+};
+
+/// Single-threaded, cache-line-aligned region (arena) allocator.
+/// - allocate() is O(1) on the common bump-pointer path (no locks, no syscalls).
+/// - Existing pointers remain valid across region growth.
+/// - Destructors are NOT invoked on reset() or rollback().
+/// - Checkpoints follow a LIFO nested contract and are invalidated by reset()
+///   or rolling back to an earlier checkpoint.
+class Region {
+public:
+    static constexpr std::size_t kCacheLine = 64;
+    static constexpr std::size_t kDefaultMaxBlock = 64ULL * 1024 * 1024;
+    static constexpr std::size_t kMaxEvents = 32;
+
+    explicit Region(std::size_t initial_capacity,
+                    GrowthPolicy policy = GrowthPolicy::Geometric2x,
+                    std::size_t max_block_size = kDefaultMaxBlock,
+                    ResetPolicy reset_policy = ResetPolicy::RetainBlocks) noexcept;
+    ~Region() noexcept;
+
+    Region(const Region&) = delete;
+    Region& operator=(const Region&) = delete;
+    Region(Region&&) = delete;
+    Region& operator=(Region&&) = delete;
+
+    /// Returns true if the initial block was allocated successfully.
+    [[nodiscard]] bool is_valid() const noexcept { return head_ != nullptr; }
+
+    /// Allocates `size` bytes aligned to `alignment` (must be a power of 2).
+    /// Fast bump-pointer path is inline; growth/error paths delegate to allocate_slow().
+    /// Returns nullptr on invalid inputs, integer overflow, or memory exhaustion
+    /// without corrupting allocator state.
+    [[nodiscard]] inline void* allocate(
+        std::size_t size,
+        std::size_t alignment = alignof(std::max_align_t)) noexcept {
+#ifndef ARENIX_MINIMAL_STATS
+        ++stats_.allocation_requests;
+#endif
+        const std::uintptr_t cur = reinterpret_cast<std::uintptr_t>(cur_);
+        const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(end_);
+        if (size != 0 && is_power_of_two(alignment)) [[likely]] {
+            const std::size_t mask = alignment - 1;
+            if (cur <= std::numeric_limits<std::uintptr_t>::max() - mask) [[likely]] {
+                const std::uintptr_t aligned = (cur + mask) & ~mask;
+                if (aligned <= end && size <= end - aligned) [[likely]] {
+#ifndef ARENIX_MINIMAL_STATS
+                    const std::size_t padding = static_cast<std::size_t>(aligned - cur);
+                    const std::size_t needed = padding + size;
+                    stats_.used_bytes += needed;
+                    stats_.alignment_padding += padding;
+                    if (stats_.used_bytes > stats_.peak_bytes) {
+                        stats_.peak_bytes = stats_.used_bytes;
+                    }
+                    ++stats_.successful_allocations;
+#endif
+                    cur_ = reinterpret_cast<std::uint8_t*>(aligned + size);
+                    return reinterpret_cast<void*>(aligned);
+                }
+            }
+        }
+        return allocate_slow(size, alignment);
+    }
+
+    /// Constructs a T inside the region via placement new.
+    /// Returns nullptr if allocation fails. Destructors are NOT called automatically.
+    template <typename T, typename... Args>
+    [[nodiscard]] T* construct(Args&&... args) {
+        void* mem = allocate(sizeof(T), alignof(T));
+        if (!mem) {
+            return nullptr;
+        }
+        return ::new (mem) T(std::forward<Args>(args)...);
+    }
+
+    /// Reclaims all allocations in the region according to ResetPolicy.
+    void reset() noexcept;
+
+    /// Captures the current allocation cursor. Invalidated by reset() or an earlier rollback().
+    [[nodiscard]] Checkpoint checkpoint() noexcept;
+
+    /// Rolls back to a valid checkpoint, reclaiming allocations made after it.
+    bool rollback(const Checkpoint& cp) noexcept;
+
+    /// Copies up to `max_count` active block snapshots into caller-provided storage.
+    /// Returns the total number of blocks copied.
+    std::size_t snapshot_blocks(BlockSnapshot* out, std::size_t max_count) const noexcept;
+
+    /// Copies up to `max_count` most recent lifecycle events (oldest-to-newest).
+    std::size_t snapshot_events(RegionEvent* out, std::size_t max_count) const noexcept;
+
+    [[nodiscard]] Stats stats() const noexcept;
+    [[nodiscard]] GrowthPolicy policy() const noexcept { return policy_; }
+    [[nodiscard]] ResetPolicy reset_policy() const noexcept { return reset_policy_; }
+
+private:
+    void* allocate_slow(std::size_t size, std::size_t alignment) noexcept;
+    Block* allocate_block(std::size_t min_capacity, bool is_oversized) noexcept;
+    void record_event(EventKind kind, std::size_t bytes) noexcept;
+    void sync_current() noexcept;
+    void set_current(Block* blk) noexcept;
+    static constexpr bool is_power_of_two(std::size_t v) noexcept {
+        return v != 0 && (v & (v - 1)) == 0;
+    }
+
+    // Hot bump-pointer fields kept together at the start of Region (cache-line 0).
+    std::uint8_t* cur_ = nullptr;
+    std::uint8_t* end_ = nullptr;
+    Block* head_ = nullptr;
+    Block* current_ = nullptr;
+    std::size_t base_used_ = 0;
+    std::size_t base_padding_ = 0;
+    GrowthPolicy policy_;
+    ResetPolicy reset_policy_;
+    std::size_t initial_capacity_;
+    std::size_t max_block_size_;
+    std::size_t last_regular_capacity_ = 0;
+    std::size_t reset_epoch_ = 0;
+    Stats stats_{};
+
+    RegionEvent events_[kMaxEvents]{};
+    std::size_t event_head_ = 0;
+    std::size_t event_count_ = 0;
+    std::uint64_t event_seq_ = 0;
+};
+
+[[nodiscard]] const char* to_string(GrowthPolicy policy) noexcept;
+[[nodiscard]] const char* to_string(ResetPolicy policy) noexcept;
+[[nodiscard]] const char* to_string(EventKind kind) noexcept;
+
+/// Scoped RAII guard for automatic checkpoint rollback.
+/// Rolls back on scope exit unless dismiss() or commit() is called.
+class CheckpointGuard {
+public:
+    explicit CheckpointGuard(Region& region) noexcept
+        : region_(&region), checkpoint_(region.checkpoint()), active_(true) {}
+
+    ~CheckpointGuard() noexcept {
+        if (active_ && region_) {
+            (void)region_->rollback(checkpoint_);
+        }
+    }
+
+    CheckpointGuard(const CheckpointGuard&) = delete;
+    CheckpointGuard& operator=(const CheckpointGuard&) = delete;
+
+    CheckpointGuard(CheckpointGuard&& other) noexcept
+        : region_(other.region_), checkpoint_(other.checkpoint_), active_(other.active_) {
+        other.region_ = nullptr;
+        other.active_ = false;
+    }
+
+    CheckpointGuard& operator=(CheckpointGuard&& other) noexcept {
+        if (this != &other) {
+            if (active_ && region_) {
+                (void)region_->rollback(checkpoint_);
+            }
+            region_ = other.region_;
+            checkpoint_ = other.checkpoint_;
+            active_ = other.active_;
+            other.region_ = nullptr;
+            other.active_ = false;
+        }
+        return *this;
+    }
+
+    /// Prevents automatic rollback when this guard leaves scope.
+    void dismiss() noexcept { active_ = false; }
+    /// Alias for dismiss() — keeps allocations made since guard creation.
+    void commit() noexcept { dismiss(); }
+    [[nodiscard]] bool is_active() const noexcept { return active_; }
+    [[nodiscard]] const Checkpoint& checkpoint() const noexcept { return checkpoint_; }
+
+private:
+    Region* region_ = nullptr;
+    Checkpoint checkpoint_{};
+    bool active_ = false;
+};
+
+}  // namespace arenix

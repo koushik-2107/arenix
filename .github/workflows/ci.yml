@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  cpp-matrix:
+    name: C++20 (${{ matrix.compiler }} - ${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: g++
+            mode: Release
+            sanitizers: "OFF"
+            minimal_stats: "OFF"
+          - compiler: g++
+            mode: Release-MinimalStats
+            sanitizers: "OFF"
+            minimal_stats: "ON"
+          - compiler: g++
+            mode: Debug-ASan-UBSan
+            sanitizers: "ON"
+            minimal_stats: "OFF"
+          - compiler: clang++
+            mode: Release
+            sanitizers: "OFF"
+            minimal_stats: "OFF"
+          - compiler: clang++
+            mode: Debug-ASan-UBSan
+            sanitizers: "ON"
+            minimal_stats: "OFF"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.sanitizers == 'ON' && 'Debug' || 'Release' }}
+          -DARENIX_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+          -DARENIX_MINIMAL_STATS=${{ matrix.minimal_stats }}
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  package-consumer:
+    name: CMake Install & find_package Consumer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run package smoke test (C++20 + C11)
+        run: bash scripts/verify_package.sh
+
+  rust-studio:
+    name: React + Tailwind & Rust Arenix Studio
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build React + Tailwind frontend
+        run: |
+          npm --prefix studio/frontend ci --no-audit --no-fund
+          npm --prefix studio/frontend run build
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test & build release
+        run: |
+          cargo test --locked --manifest-path studio/Cargo.toml
+          cargo build --release --locked --manifest-path studio/Cargo.toml
+
+  docker-build:
+    name: Docker Multi-Stage Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build arenix image
+        run: docker build -t arenix:ci .

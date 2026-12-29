@@ -1,0 +1,307 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --canvas: #f8fafc;
+  --surface: #ffffff;
+  --surface-muted: #f1f5f9;
+  --surface-hover: #f8fafc;
+  --ring: rgba(15, 23, 42, 0.08);
+  --ring-strong: rgba(15, 23, 42, 0.14);
+  --divider: #eef2f6;
+  --ink: #0f172a;
+  --ink-2: #475569;
+  --ink-3: #64748b;
+  --btn-bg: #0f172a;
+  --btn-fg: #ffffff;
+  --btn-hover: #1e293b;
+  --accent: #2563eb;
+  --accent-soft: #eff6ff;
+  --accent-ink: #1d4ed8;
+  --series-1: #2563eb;
+  --series-2: #d97706;
+  --series-3: #e11d48;
+  --series-pad: #f59e0b;
+  --series-ovr: #7c3aed;
+  --grid: #e8edf3;
+  --card-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px -4px rgba(15, 23, 42, 0.05);
+  --card-shadow-hover: 0 2px 4px rgba(15, 23, 42, 0.05), 0 8px 24px -6px rgba(15, 23, 42, 0.08);
+}
+
+.dark {
+  --canvas: #09090b;
+  --surface: #111113;
+  --surface-muted: #18181b;
+  --surface-hover: #1c1c20;
+  --ring: rgba(255, 255, 255, 0.08);
+  --ring-strong: rgba(255, 255, 255, 0.15);
+  --divider: #1f1f23;
+  --ink: #fafafa;
+  --ink-2: #a1a1aa;
+  --ink-3: #71717a;
+  --btn-bg: #fafafa;
+  --btn-fg: #09090b;
+  --btn-hover: #e4e4e7;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.12);
+  --accent-ink: #60a5fa;
+  --series-1: #60a5fa;
+  --series-2: #fbbf24;
+  --series-3: #fb7185;
+  --series-pad: #fbbf24;
+  --series-ovr: #a78bfa;
+  --grid: #222226;
+  --card-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -12px rgba(0, 0, 0, 0.55);
+  --card-shadow-hover: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.7);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+      Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  }
+}
+
+.tw-card {
+  background-color: var(--surface);
+  border-radius: 14px;
+  box-shadow: var(--card-shadow), 0 0 0 1px var(--ring);
+  transition: box-shadow 180ms ease;
+}
+
+.tw-card-hover:hover {
+  box-shadow: var(--card-shadow-hover), 0 0 0 1px var(--ring-strong);
+}
+
+.tw-btn-primary {
+  background-color: var(--btn-bg);
+  color: var(--btn-fg);
+  border-radius: 8px;
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+.tw-btn-primary:hover {
+  background-color: var(--btn-hover);
+}
+
+.tw-btn-secondary {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--ring-strong);
+  transition: background-color 150ms ease;
+}
+
+.tw-btn-secondary:hover {
+  background-color: var(--surface-muted);
+}
+
+.tw-control {
+  background-color: var(--surface);
+  color: var(--ink-2);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03), 0 0 0 1px var(--ring-strong);
+}
+
+.tw-seg {
+  background-color: var(--surface-muted);
+  border-radius: 10px;
+  padding: 3px;
+  box-shadow: 0 0 0 1px var(--ring) inset;
+}
+
+.tw-seg-active {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-radius: 7px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--ring);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Crisp keyboard focus rings for WCAG 2.2 AA accessibility */
+button:focus-visible,
+a:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Subtle loading skeleton */
+@keyframes tw-shimmer {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+
+.tw-skeleton {
+  background-color: var(--surface-muted);
+  border-radius: 6px;
+  animation: tw-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Subtle slab growth / rollback flash */
+@keyframes tw-slab-flash {
+  0% { box-shadow: 0 0 0 2px var(--accent); background-color: var(--accent-soft); }
+  100% { box-shadow: 0 0 0 0px transparent; }
+}
+
+.tw-flash {
+  animation: tw-slab-flash 900ms ease-out;
+}
+
+/* Respect user motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Lock screen reusing /assets/app.css */
+.lock-body {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.lock-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 2rem;
+  border-radius: 16px;
+  background-color: #ffffff;
+  box-shadow: 0 12px 40px -12px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.lock-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.25rem 0.625rem;
+  border-radius: 9999px;
+  background-color: #eff6ff;
+  color: #1d4ed8;
+  margin-bottom: 1rem;
+}
+
+.lock-card h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 0 0 0.5rem;
+}
+
+.lock-card p {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: #475569;
+  margin: 0 0 1.25rem;
+}
+
+.lock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.lock-form label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.lock-form input {
+  border: 0;
+  border-radius: 8px;
+  padding: 0.625rem 0.75rem;
+  font-size: 0.875rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background-color: #f8fafc;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.15);
+  color: #0f172a;
+}
+
+.lock-form input:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px #2563eb;
+}
+
+.lock-btn {
+  margin-top: 0.5rem;
+  border: 0;
+  border-radius: 8px;
+  padding: 0.65rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  background-color: #0f172a;
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.lock-btn:hover {
+  background-color: #1e293b;
+}
+
+@media (prefers-color-scheme: dark) {
+  .lock-body {
+    background-color: #09090b;
+    color: #fafafa;
+  }
+  .lock-card {
+    background-color: #111113;
+    box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+  .lock-badge {
+    background-color: rgba(59, 130, 246, 0.14);
+    color: #60a5fa;
+  }
+  .lock-card p,
+  .lock-form label {
+    color: #a1a1aa;
+  }
+  .lock-form input {
+    background-color: #09090b;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+    color: #fafafa;
+  }
+  .lock-btn {
+    background-color: #fafafa;
+    color: #09090b;
+  }
+  .lock-btn:hover {
+    background-color: #e4e4e7;
+  }
+}

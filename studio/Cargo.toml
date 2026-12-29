@@ -1,0 +1,12 @@
+[package]
+name = "arenix-studio"
+version = "1.0.0"
+edition = "2021"
+description = "Local-only, zero-dependency Nagios-style memory monitoring dashboard for Arenix"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

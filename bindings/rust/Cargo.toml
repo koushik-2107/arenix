@@ -1,0 +1,8 @@
+[package]
+name = "arenix-sys"
+version = "1.0.0"
+edition = "2021"
+description = "Minimal zero-dependency Rust FFI wrapper over Arenix C11 ABI (arenix_c.h)"
+license = "MIT"
+
+[dependencies]

@@ -1,0 +1,550 @@
+#include "arenix/region.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <new>
+
+#if defined(__linux__) && defined(ARENIX_ENABLE_HUGEPAGES)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+namespace arenix {
+
+namespace {
+
+bool checked_align_up(std::size_t value, std::size_t alignment, std::size_t* out) noexcept {
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        return false;
+    }
+    const std::size_t add = alignment - 1;
+    if (value > std::numeric_limits<std::size_t>::max() - add) {
+        return false;
+    }
+    *out = (value + add) & ~add;
+    return true;
+}
+
+void free_block(Block* b) noexcept {
+    if (!b) {
+        return;
+    }
+    if (b->data) {
+        ::operator delete(b->data, std::align_val_t{Region::kCacheLine});
+    }
+    delete b;
+}
+
+}  // namespace
+
+const char* to_string(GrowthPolicy policy) noexcept {
+    switch (policy) {
+        case GrowthPolicy::None:
+            return "none";
+        case GrowthPolicy::Fixed:
+            return "fixed";
+        case GrowthPolicy::Geometric2x:
+            return "geometric2x";
+    }
+    return "unknown";
+}
+
+const char* to_string(ResetPolicy policy) noexcept {
+    switch (policy) {
+        case ResetPolicy::RetainBlocks:
+            return "retain";
+        case ResetPolicy::ReleaseExtraBlocks:
+            return "release_extra";
+    }
+    return "unknown";
+}
+
+const char* to_string(EventKind kind) noexcept {
+    switch (kind) {
+        case EventKind::Init:
+            return "init";
+        case EventKind::Growth:
+            return "growth";
+        case EventKind::Oversized:
+            return "oversized";
+        case EventKind::Checkpoint:
+            return "checkpoint";
+        case EventKind::Rollback:
+            return "rollback";
+        case EventKind::Reset:
+            return "reset";
+        case EventKind::Oom:
+            return "oom";
+    }
+    return "unknown";
+}
+
+Region::Region(std::size_t initial_capacity,
+               GrowthPolicy policy,
+               std::size_t max_block_size,
+               ResetPolicy reset_policy) noexcept
+    : policy_(policy),
+      reset_policy_(reset_policy),
+      initial_capacity_(initial_capacity),
+      max_block_size_(std::max(initial_capacity, max_block_size)) {
+    stats_.initial_capacity = initial_capacity_;
+    if (initial_capacity_ == 0) {
+        return;
+    }
+    head_ = allocate_block(initial_capacity_, false);
+    set_current(head_);
+    if (head_) {
+        last_regular_capacity_ = head_->capacity;
+        stats_.total_capacity = head_->capacity;
+        stats_.remaining_bytes = head_->capacity;
+        stats_.active_blocks = 1;
+        record_event(EventKind::Init, head_->capacity);
+    }
+}
+
+void Region::sync_current() noexcept {
+    if (!current_) {
+        return;
+    }
+    const std::size_t off = static_cast<std::size_t>(cur_ - current_->data);
+    current_->offset = off;
+    const std::size_t used = base_used_ + off;
+    stats_.used_bytes = used;
+#ifndef ARENIX_MINIMAL_STATS
+    current_->padding_bytes =
+        stats_.alignment_padding >= base_padding_ ? (stats_.alignment_padding - base_padding_) : 0;
+#endif
+    if (used > stats_.peak_bytes) {
+        stats_.peak_bytes = used;
+    }
+    stats_.remaining_bytes =
+        stats_.total_capacity >= used ? (stats_.total_capacity - used) : 0;
+}
+
+void Region::set_current(Block* blk) noexcept {
+    current_ = blk;
+    if (blk) {
+        cur_ = blk->data + blk->offset;
+        end_ = (blk->is_oversized && blk->offset > 0) ? cur_ : (blk->data + blk->capacity);
+    } else {
+        cur_ = nullptr;
+        end_ = nullptr;
+    }
+}
+
+Region::~Region() noexcept {
+    Block* b = head_;
+    while (b) {
+        Block* next = b->next;
+        free_block(b);
+        b = next;
+    }
+}
+
+void Region::record_event(EventKind kind, std::size_t bytes) noexcept {
+    events_[event_head_] = RegionEvent{
+        ++event_seq_,
+        kind,
+        bytes,
+        stats_.active_blocks,
+    };
+    event_head_ = (event_head_ + 1) % kMaxEvents;
+    if (event_count_ < kMaxEvents) {
+        ++event_count_;
+    }
+}
+
+Block* Region::allocate_block(std::size_t min_capacity, bool is_oversized) noexcept {
+    if (min_capacity == 0) {
+        return nullptr;
+    }
+    std::size_t aligned_cap = 0;
+    if (!checked_align_up(min_capacity, kCacheLine, &aligned_cap)) {
+        return nullptr;
+    }
+    auto* mem = static_cast<std::uint8_t*>(
+        ::operator new(aligned_cap, std::align_val_t{kCacheLine}, std::nothrow));
+    if (!mem) {
+        return nullptr;
+    }
+
+#if defined(__linux__) && defined(ARENIX_ENABLE_HUGEPAGES)
+    constexpr std::size_t kHugepageThreshold = 2ULL * 1024ULL * 1024ULL;
+    if (aligned_cap >= kHugepageThreshold) {
+        const long ps = ::sysconf(_SC_PAGESIZE);
+        if (ps > 0) {
+            const auto page_size = static_cast<std::size_t>(ps);
+            const std::uintptr_t raw = reinterpret_cast<std::uintptr_t>(mem);
+            const std::uintptr_t rem = raw % page_size;
+            const std::uintptr_t aligned_start = rem == 0 ? raw : (raw + (page_size - rem));
+            const std::size_t skip = static_cast<std::size_t>(aligned_start - raw);
+            if (aligned_cap > skip) {
+                const std::size_t hint_len = ((aligned_cap - skip) / page_size) * page_size;
+                if (hint_len >= page_size) {
+                    // Best-effort THP hint; silently ignore unsupported kernels/cgroups.
+                    (void)::madvise(reinterpret_cast<void*>(aligned_start), hint_len, MADV_HUGEPAGE);
+                }
+            }
+        }
+    }
+#endif
+
+#ifdef ARENIX_DEBUG_POISON
+    std::memset(mem, 0xAA, aligned_cap);
+#endif
+
+    auto* b = new (std::nothrow) Block{mem, aligned_cap, 0, 0, is_oversized, nullptr};
+    if (!b) {
+        ::operator delete(mem, std::align_val_t{kCacheLine});
+        return nullptr;
+    }
+    return b;
+}
+
+void* Region::allocate_slow(std::size_t size, std::size_t alignment) noexcept {
+    sync_current();
+    if (!current_ || size == 0 || !is_power_of_two(alignment)) {
+        ++stats_.failed_allocations;
+        return nullptr;
+    }
+
+    auto try_in_block = [&](Block* blk) -> void* {
+        if (blk->is_oversized && blk->offset > 0) {
+            // Keep dedicated oversized blocks isolated to a single allocation.
+            return nullptr;
+        }
+        const auto base_addr = reinterpret_cast<std::uintptr_t>(blk->data);
+        const std::size_t avail = blk->capacity - blk->offset;
+        if (size > avail) {
+            return nullptr;
+        }
+
+        const std::uintptr_t cur_addr = base_addr + blk->offset;
+        std::uintptr_t aligned_addr = 0;
+        if (!checked_align_up(cur_addr, alignment, &aligned_addr)) {
+            return nullptr;
+        }
+
+        const std::size_t padding = static_cast<std::size_t>(aligned_addr - cur_addr);
+        if (padding > avail || size > avail - padding) {
+            return nullptr;
+        }
+
+        const std::size_t needed = padding + size;
+        blk->offset += needed;
+        blk->padding_bytes += padding;
+        stats_.used_bytes += needed;
+        stats_.alignment_padding += padding;
+        if (stats_.used_bytes > stats_.peak_bytes) {
+            stats_.peak_bytes = stats_.used_bytes;
+        }
+        stats_.remaining_bytes =
+            (stats_.total_capacity >= stats_.used_bytes)
+                ? (stats_.total_capacity - stats_.used_bytes)
+                : 0;
+        ++stats_.successful_allocations;
+        set_current(blk);
+        return reinterpret_cast<void*>(aligned_addr);
+    };
+
+    if (void* ptr = try_in_block(current_)) {
+        return ptr;
+    }
+
+    // Overflow-safe minimum capacity computation when alignment > cache-line size.
+    const std::size_t extra_align = alignment > kCacheLine ? (alignment - 1) : 0;
+    if (size > std::numeric_limits<std::size_t>::max() - extra_align) {
+        ++stats_.failed_allocations;
+        record_event(EventKind::Oom, size);
+        return nullptr;
+    }
+    const std::size_t min_needed = size + extra_align;
+
+    // Reuse already-retained downstream blocks from an earlier reset/rollback if they fit.
+    // Skip retained oversized blocks for small regular requests so they aren't pinned by tiny objects.
+    for (Block* candidate = current_->next; candidate != nullptr; candidate = candidate->next) {
+        base_used_ += current_->offset;
+        base_padding_ += current_->padding_bytes;
+        current_ = candidate;
+        if (candidate->is_oversized && candidate->offset == 0 &&
+            min_needed <= last_regular_capacity_) {
+            continue;
+        }
+        if (void* ptr = try_in_block(candidate)) {
+            return ptr;
+        }
+    }
+    set_current(current_);
+
+    if (policy_ == GrowthPolicy::None) {
+        ++stats_.failed_allocations;
+        record_event(EventKind::Oom, size);
+        return nullptr;
+    }
+
+    // Determine next regular block size without overflowing size_t.
+    const std::size_t base_regular =
+        last_regular_capacity_ > 0 ? last_regular_capacity_ : initial_capacity_;
+    std::size_t next_regular = base_regular;
+    if (policy_ == GrowthPolicy::Geometric2x) {
+        if (base_regular > max_block_size_ / 2) {
+            next_regular = max_block_size_;
+        } else {
+            next_regular = std::min(base_regular * 2, max_block_size_);
+        }
+    }
+
+    const bool is_oversized = min_needed > next_regular;
+    const std::size_t target_cap = is_oversized ? min_needed : next_regular;
+
+    Block* fresh = allocate_block(target_cap, is_oversized);
+    if (!fresh) {
+        ++stats_.failed_allocations;
+        record_event(EventKind::Oom, size);
+        return nullptr;
+    }
+
+    base_used_ += current_->offset;
+    base_padding_ += current_->padding_bytes;
+    current_->next = fresh;
+    current_ = fresh;
+    ++stats_.growth_events;
+    ++stats_.active_blocks;
+    if (is_oversized) {
+        ++stats_.oversized_blocks;
+    } else {
+        last_regular_capacity_ = fresh->capacity;
+    }
+    stats_.total_capacity += fresh->capacity;
+    stats_.remaining_bytes = stats_.total_capacity - stats_.used_bytes;
+    record_event(is_oversized ? EventKind::Oversized : EventKind::Growth, fresh->capacity);
+
+    void* ptr = try_in_block(current_);
+    if (!ptr) {
+        set_current(current_);
+        ++stats_.failed_allocations;
+        record_event(EventKind::Oom, size);
+    }
+    return ptr;
+}
+
+void Region::reset() noexcept {
+    sync_current();
+    ++reset_epoch_;
+    ++stats_.reset_count;
+
+    if (!head_) {
+        return;
+    }
+
+#ifdef ARENIX_DEBUG_POISON
+    if (head_->offset > 0) {
+        std::memset(head_->data, 0xDD, head_->offset);
+    }
+#endif
+    head_->offset = 0;
+    head_->padding_bytes = 0;
+
+    if (reset_policy_ == ResetPolicy::ReleaseExtraBlocks && head_->next) {
+        Block* b = head_->next;
+        while (b) {
+            Block* next = b->next;
+            if (b->is_oversized && stats_.oversized_blocks > 0) {
+                --stats_.oversized_blocks;
+            }
+            stats_.total_capacity -= b->capacity;
+            --stats_.active_blocks;
+            ++stats_.released_blocks;
+            free_block(b);
+            b = next;
+        }
+        head_->next = nullptr;
+        last_regular_capacity_ = head_->capacity;
+    } else {
+        for (Block* b = head_->next; b != nullptr; b = b->next) {
+#ifdef ARENIX_DEBUG_POISON
+            if (b->offset > 0) {
+                std::memset(b->data, 0xDD, b->offset);
+            }
+#endif
+            b->offset = 0;
+            b->padding_bytes = 0;
+        }
+    }
+
+    base_used_ = 0;
+    base_padding_ = 0;
+    set_current(head_);
+    stats_.used_bytes = 0;
+    stats_.alignment_padding = 0;
+    stats_.remaining_bytes = stats_.total_capacity;
+    record_event(EventKind::Reset, stats_.total_capacity);
+}
+
+Checkpoint Region::checkpoint() noexcept {
+    sync_current();
+#ifndef ARENIX_MINIMAL_STATS
+    ++stats_.checkpoints_created;
+    record_event(EventKind::Checkpoint, stats_.used_bytes);
+#endif
+    return Checkpoint{
+        this,
+        current_,
+        current_ ? current_->offset : 0,
+        stats_.used_bytes,
+        stats_.alignment_padding,
+        reset_epoch_,
+    };
+}
+
+bool Region::rollback(const Checkpoint& cp) noexcept {
+    sync_current();
+    if (cp.owner != this || cp.reset_epoch != reset_epoch_ || !cp.block) [[unlikely]] {
+        return false;
+    }
+    if (cp.used_bytes > stats_.used_bytes || cp.alignment_padding > stats_.alignment_padding) [[unlikely]] {
+        return false;
+    }
+
+    // O(1) fast path: rollback within the active block (common backtracking case).
+    if (cp.block == current_) [[likely]] {
+        if (cp.offset > current_->offset) [[unlikely]] {
+            return false;
+        }
+#ifdef ARENIX_DEBUG_POISON
+        if (current_->offset > cp.offset) {
+            std::memset(current_->data + cp.offset, 0xDD, current_->offset - cp.offset);
+        }
+#endif
+#ifndef ARENIX_MINIMAL_STATS
+        const std::size_t prev_used = stats_.used_bytes;
+        current_->padding_bytes =
+            cp.alignment_padding >= base_padding_ ? (cp.alignment_padding - base_padding_) : 0;
+#endif
+        current_->offset = cp.offset;
+        set_current(current_);
+        stats_.used_bytes = cp.used_bytes;
+#ifndef ARENIX_MINIMAL_STATS
+        stats_.alignment_padding = cp.alignment_padding;
+        stats_.remaining_bytes = stats_.total_capacity - stats_.used_bytes;
+        ++stats_.rollbacks;
+        record_event(EventKind::Rollback, prev_used - cp.used_bytes);
+#endif
+        return true;
+    }
+
+    // Verify cp.block lies in [head_, current_) and accumulate base_used_/base_padding_.
+    bool found = false;
+    std::size_t new_base_used = 0;
+    std::size_t new_base_padding = 0;
+    for (Block* b = head_; b != nullptr; b = b->next) {
+        if (b == cp.block) {
+            if (cp.offset > b->capacity) {
+                return false;
+            }
+            found = true;
+            break;
+        }
+        if (b == current_) {
+            return false;
+        }
+        new_base_used += b->offset;
+        new_base_padding += b->padding_bytes;
+    }
+    if (!found) {
+        return false;
+    }
+
+    const std::size_t prev_used = stats_.used_bytes;
+#ifdef ARENIX_DEBUG_POISON
+    if (cp.block->offset > cp.offset) {
+        std::memset(cp.block->data + cp.offset, 0xDD, cp.block->offset - cp.offset);
+    }
+#endif
+    cp.block->offset = cp.offset;
+    for (Block* b = cp.block->next; b != nullptr; b = b->next) {
+#ifdef ARENIX_DEBUG_POISON
+        if (b->offset > 0) {
+            std::memset(b->data, 0xDD, b->offset);
+        }
+#endif
+        b->offset = 0;
+        b->padding_bytes = 0;
+    }
+
+    base_used_ = new_base_used;
+    base_padding_ = new_base_padding;
+#ifndef ARENIX_MINIMAL_STATS
+    cp.block->padding_bytes =
+        cp.alignment_padding >= new_base_padding ? (cp.alignment_padding - new_base_padding) : 0;
+    stats_.alignment_padding = cp.alignment_padding;
+#endif
+    set_current(cp.block);
+    stats_.used_bytes = cp.used_bytes;
+    stats_.remaining_bytes = stats_.total_capacity - stats_.used_bytes;
+#ifndef ARENIX_MINIMAL_STATS
+    ++stats_.rollbacks;
+    record_event(EventKind::Rollback, prev_used - cp.used_bytes);
+#else
+    (void)prev_used;
+#endif
+    return true;
+}
+
+std::size_t Region::snapshot_blocks(BlockSnapshot* out, std::size_t max_count) const noexcept {
+    if (!out || max_count == 0) {
+        return 0;
+    }
+    const std::size_t live_off =
+        current_ ? static_cast<std::size_t>(cur_ - current_->data) : 0;
+#ifndef ARENIX_MINIMAL_STATS
+    const std::size_t live_pad =
+        stats_.alignment_padding >= base_padding_ ? (stats_.alignment_padding - base_padding_) : 0;
+#endif
+    std::size_t count = 0;
+    for (Block* b = head_; b != nullptr && count < max_count; b = b->next, ++count) {
+        const bool is_cur = (b == current_);
+        out[count] = BlockSnapshot{
+            count,
+            reinterpret_cast<std::uintptr_t>(b->data),
+            b->capacity,
+            is_cur ? live_off : b->offset,
+#ifndef ARENIX_MINIMAL_STATS
+            is_cur ? live_pad : b->padding_bytes,
+#else
+            b->padding_bytes,
+#endif
+            is_cur,
+            b->is_oversized,
+        };
+    }
+    return count;
+}
+
+std::size_t Region::snapshot_events(RegionEvent* out, std::size_t max_count) const noexcept {
+    if (!out || max_count == 0 || event_count_ == 0) {
+        return 0;
+    }
+    const std::size_t n = std::min(max_count, event_count_);
+    const std::size_t start = (event_head_ + kMaxEvents - n) % kMaxEvents;
+    for (std::size_t i = 0; i < n; ++i) {
+        out[i] = events_[(start + i) % kMaxEvents];
+    }
+    return n;
+}
+
+Stats Region::stats() const noexcept {
+    Stats out = stats_;
+    const std::size_t live_used =
+        current_ ? (base_used_ + static_cast<std::size_t>(cur_ - current_->data)) : 0;
+    out.used_bytes = live_used;
+    if (live_used > out.peak_bytes) {
+        out.peak_bytes = live_used;
+    }
+    out.remaining_bytes =
+        out.total_capacity >= live_used ? (out.total_capacity - live_used) : 0;
+    return out;
+}
+
+}  // namespace arenix

@@ -1,0 +1,48 @@
+# Arenix Architecture, Public API & Design Decisions
+
+![Arenix Studio Live System Monitor](images/studio-full.png)
+
+## 1. Layered System Overview
+
+Arenix enforces strict separation (`requirements.md` NFR-06): `arenix_core` has zero terminal, HTTP, benchmark, or UI dependencies.
+
+| Layer | Components | Responsibility |
+| :--- | :--- | :--- |
+| **Core Library (`arenix_core`)** | `region.hpp`, `region.cpp`, `pmr.hpp`, `thread_local.hpp` | `O(1)` inline bump-pointer allocation, chained `64 B`-aligned blocks, isolated oversized blocks, `CheckpointGuard`, `std::pmr` adapter, lock-free `thread_local` arenas, optional `ARENIX_MINIMAL_STATS`. |
+| **C11 FFI Boundary** | `arenix_c.h`, `arenix_c.cpp` | Exception-safe, null-safe opaque-handle ABI (`arenix_region_*`) for C, Python, Rust, Go, and Zig consumers. |
+| **Telemetry Exporter** | `telemetry.hpp`, `telemetry.cpp` | Atomic `O_NOFOLLOW` JSON snapshot writes inside `/tmp/arenix-<uid>/` (`0700` dir, `0600` files). |
+| **CLI & Benchmark Tools** | `cli/arenix_stat.cpp`, `benchmarks/arenix_bench.cpp` | `nvidia-smi`-style terminal monitor, Workloads A–F comparison harness, strict `--workload`/`--policy` validation. |
+| **Local Monitoring Console** | `studio/` (Rust `std` + offline HTML/CSS/JS) | Loopback-only (`127.0.0.1`) HTTP server with 256-bit token auth, strict CSP, embedded SVG `/favicon.ico`, Nagios health checks, `/proc/meminfo`, Docker cgroup v2 virtual memory, and `tmpfs` RAM cache status. |
+| **Packaging & CI** | `CMakeLists.txt`, `cmake/arenixConfig.cmake.in`, `.github/workflows/ci.yml` | `arenix::arenix_core` alias, `install(EXPORT)`, `CMakePackageConfigHelpers`, `verify_package.sh` (C++20 + C11 consumer check), multi-stage hardened Docker build. |
+
+## 2. Core Data Structures & Invariants
+- **`Block`**: `64 B` cache-line-aligned slab (`data`, `capacity`, `offset`, `padding_bytes`, `is_oversized`, `next`).
+- **Pointer stability**: Growth appends a new `Block` to the linked list; existing addresses never move.
+- **Oversized isolation**: Requests larger than the next regular block capacity get a dedicated `is_oversized = true` block so a single huge allocation does not inflate subsequent geometric block sizes.
+- **Overflow safety**: Checked alignment math (`checked_align_up`) and subtraction-based capacity checks reject `size == 0`, non-power-of-two alignments, and `size_t` overflows without mutating allocator state.
+- **Checkpoints & RAII (`CheckpointGuard`)**: LIFO nested contract storing `(owner, block, offset, used_bytes, alignment_padding, reset_epoch)`. `CheckpointGuard` rolls back automatically on scope exit unless `.dismiss()` / `.commit()` is called (non-copyable, cleanly movable).
+- **Thread-Local Arenas (`ThreadLocalRegion`)**: Wraps each thread's `Region` inside `struct alignas(64) AlignedRegionSlot` to eliminate false sharing and lock contention across CPU cores.
+
+## 3. Public Headers & Targets
+
+| Header | Key Symbols | Purpose |
+| :--- | :--- | :--- |
+| `include/arenix/region.hpp` | `Region`, `CheckpointGuard`, `GrowthPolicy`, `ResetPolicy`, `Stats`, `BlockSnapshot`, `Checkpoint`, `RegionEvent` | Core region allocator, inline bump-pointer fast path, RAII guard, introspection |
+| `include/arenix/thread_local.hpp` | `AlignedRegionSlot`, `thread_local_region()`, `ThreadLocalRegion` | `alignas(64)` lock-free per-thread arenas |
+| `include/arenix/pmr.hpp` | `RegionResource` | Drop-in `std::pmr::memory_resource` adapter for STL containers |
+| `include/arenix/arenix_c.h` | `arenix_region_create`, `alloc`, `reset`, `checkpoint`, `rollback`, `stats`, `destroy` | Portable C11 opaque-handle FFI ABI |
+| `include/arenix/telemetry.hpp` | `TelemetryMeta`, `default_telemetry_dir()`, `write_telemetry_snapshot()` | Private (`0700`/`0600`) atomic snapshot export |
+
+## 4. Architecture Decision Records (ADRs)
+1. **ADR-01: Chained Blocks vs. `realloc` Buffer** — Guarantees pointer stability on growth (`FR-07`) with a single branch on block exhaustion.
+2. **ADR-02: Inline Fast Path + `allocate_slow()` + `ARENIX_MINIMAL_STATS`** — Moving the common path inline cut mixed-size latency from `4.22 ns` to `3.12 ns`; enabling `ARENIX_MINIMAL_STATS=ON` drops Workload A from `4.45 ns` to `1.98 ns` and Workload C to `2.52 ns`.
+3. **ADR-03: Zero-Dependency Rust Backend for Arenix Studio** — Builds offline in seconds with zero transitive crates, enforces loopback-only binding, serves embedded assets (including SVG `/favicon.ico`), and eliminates browser console errors.
+4. **ADR-04: Atomic JSON Telemetry vs. Raw Shared Memory** — Avoids C++/Rust ABI layout hazards while enforcing OS-level per-user isolation (`0700`/`0600` + `O_NOFOLLOW`).
+5. **ADR-05: Offline Built-In Test & Benchmark Harness** — Avoids external downloads so Release, ASan/UBSan, Clang, and Docker builds are fast and deterministic offline.
+6. **ADR-06: Docker Virtual Memory & RAM Cache Layer** — Uses cgroup v2 (`mem_limit: 512m`, `memswap_limit: 1g`), RAM-backed `tmpfs` (`/tmp/arenix-cache`, `128 MiB`), non-root UID, `read_only: true`, `cap_drop: [ALL]`, and `network_mode: "host"` for strict loopback-only access. Never uses `--privileged` or `/dev/mem`.
+7. **ADR-07: Standard CMake Package Export & C11 ABI** — Exposes `arenix::arenix_core`, `arenixConfig.cmake`, `arenixConfigVersion.cmake`, and opaque `extern "C"` handles so downstream C++20, C11, and FFI projects integrate cleanly.
+
+## 5. Known Limitations
+- `Region` itself is single-threaded; use `ThreadLocalRegion` for multi-threaded apps.
+- Destructors are not invoked on `reset()` or `rollback()`.
+- `arenix-studio` reads Linux `/proc` and `/sys/fs/cgroup`.

@@ -1,0 +1,69 @@
+services:
+  arenix-studio:
+    build:
+      context: .
+      args:
+        ARENIX_UID: "${ARENIX_UID:-1000}"
+        ARENIX_GID: "${ARENIX_GID:-1000}"
+    image: arenix:1.0.0
+    container_name: arenix-studio
+    # Host network keeps arenix-studio bound strictly to host 127.0.0.1:7878
+    # without exposing any bridge port to LAN/WAN.
+    network_mode: "host"
+    user: "${ARENIX_UID:-1000}:${ARENIX_GID:-1000}"
+    # Docker cgroup v2 virtual memory limits (512 MiB RAM + 512 MiB swap = 1 GiB total)
+    mem_limit: 512m
+    memswap_limit: 1g
+    cpus: "2.0"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp/arenix-cache:rw,noexec,nosuid,size=128m,uid=${ARENIX_UID:-1000},gid=${ARENIX_GID:-1000},mode=0700
+    volumes:
+      - type: bind
+        source: "${ARENIX_TELEMETRY_DIR:-/tmp/arenix-1000}"
+        target: "/tmp/arenix-${ARENIX_UID:-1000}"
+    restart: "no"
+
+  arenix-bench:
+    image: arenix:1.0.0
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/arenix-bench"]
+    command: ["--workload", "all", "--table", "--explain"]
+    user: "${ARENIX_UID:-1000}:${ARENIX_GID:-1000}"
+    mem_limit: 512m
+    memswap_limit: 1g
+    cpus: "2.0"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    network_mode: "none"
+    tmpfs:
+      - /tmp/arenix-cache:rw,noexec,nosuid,size=128m,uid=${ARENIX_UID:-1000},gid=${ARENIX_GID:-1000},mode=0700
+
+  arenix-stat:
+    image: arenix:1.0.0
+    profiles: ["tools"]
+    entrypoint: ["/usr/local/bin/arenix-stat"]
+    command: ["--demo", "--explain", "--publish", "/tmp/arenix-${ARENIX_UID:-1000}/docker_stat.json"]
+    user: "${ARENIX_UID:-1000}:${ARENIX_GID:-1000}"
+    mem_limit: 512m
+    memswap_limit: 1g
+    cpus: "2.0"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    network_mode: "none"
+    tmpfs:
+      - /tmp/arenix-cache:rw,noexec,nosuid,size=128m,uid=${ARENIX_UID:-1000},gid=${ARENIX_GID:-1000},mode=0700
+    volumes:
+      - type: bind
+        source: "${ARENIX_TELEMETRY_DIR:-/tmp/arenix-1000}"
+        target: "/tmp/arenix-${ARENIX_UID:-1000}"

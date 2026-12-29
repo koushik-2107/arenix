@@ -1,0 +1,347 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\hypersetup{
+  pdftitle={Arenix: An Observable, Cache-Line-Aligned Region Allocator with Sub-Nanosecond Fast Path and Real-Time Telemetry},
+  pdfauthor={Gummadavelli Sai Balaji Koushik}
+}
+
+\definecolor{codebg}{HTML}{F8FAFC}
+\definecolor{codeframe}{HTML}{CBD5E1}
+\definecolor{codekw}{HTML}{1D4ED8}
+\definecolor{codecmt}{HTML}{64748B}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecmt}\itshape,
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  xleftmargin=3pt,
+  xrightmargin=3pt,
+  aboveskip=4pt,
+  belowskip=4pt
+}
+
+\setlength{\textfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{5pt}
+\setlength{\belowcaptionskip}{2pt}
+
+\newcommand{\subcap}[1]{\par\vspace{2pt}{\footnotesize\textrm{#1}}\vspace{1pt}}
+\newcommand{\framedfig}[2]{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.35pt}\fbox{\includegraphics[#1]{#2}}}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Arenix: An Observable, Cache-Line-Aligned Region Allocator with Sub-Nanosecond Fast Path and Real-Time Telemetry}
+
+\author{\IEEEauthorblockN{Gummadavelli Sai Balaji Koushik}
+% Replace the affiliation line below with your department, institution, and city/country if submitting externally.
+\IEEEauthorblockA{\textit{Independent Systems Engineering Research} \\
+Artifact: \texttt{arenix v1.0.0} (C++20 / C11 ABI / Rust / React 19 + Tailwind CSS v4) \\
+Email: \texttt{gummadavellikoushik2109@gmail.com}}
+}
+
+\maketitle
+
+\begin{abstract}
+General-purpose heap allocators optimize for arbitrary object lifetimes at the cost of per-object metadata, free-list traversal, and unpredictable tail latency. While region (arena) allocators solve this for grouped-lifetime workloads, lightweight arenas often lack live observability, safe backtracking, oversized-block isolation, multi-core scaling helpers, and reproducible benchmarking pipelines. We present \textbf{Arenix}, a zero-dependency C++20 region allocator combining: (i)~an inline cache-line-0 bump-pointer fast path (\texttt{cur\_}, \texttt{end\_}) with checked power-of-two alignment and overflow guards; (ii)~$O(1)$ same-block \texttt{rollback()} with RAII \texttt{CheckpointGuard}; (iii)~chained $64\,\text{B}$-aligned slabs with isolated oversized allocations and optional Linux \texttt{MADV\_HUGEPAGE} hints; (iv)~opt-in \texttt{ARENIX\_MINIMAL\_STATS} and \texttt{ARENIX\_DEBUG\_POISON} modes; (v)~lock-free \texttt{alignas(64)} per-thread arenas (\texttt{ThreadLocalRegion}) plus a portable C11 ABI with Python \texttt{ctypes} and Rust FFI wrappers; and (vi)~a hardened, loopback-only real-time telemetry console (\textbf{Arenix Studio}) powered by a zero-dependency Rust Server-Sent Events (SSE) backend.
+
+On a 13th Gen Intel Core i7-13620H running Linux 6.8 (GCC 13.3.0, C++20 \texttt{Release}), incremental refactoring cut allocation latency by $9.4\%$--$58.1\%$ in full-telemetry mode and $32.1\%$--$65.5\%$ in \texttt{ARENIX\_MINIMAL\_STATS=ON}. In \texttt{ARENIX\_MINIMAL\_STATS=ON}, Arenix beats \texttt{std::pmr::monotonic\_buffer\_resource} on \textbf{6/6} single-threaded workloads (\textbf{1.75$\times$--4.86$\times$}; \textbf{0.60--1.80\,ns/op}) and \texttt{glibc malloc+free} by \textbf{6.7$\times$--26.9$\times$}. On multi-threaded Workload~G, \texttt{ThreadLocalRegion} reaches \textbf{3,658.5\,M allocs/s} (3.66\,B/s) at 8 threads---\textbf{48.8$\times$} faster than \texttt{malloc+free}. Additionally, \texttt{ARENIX\_DEBUG\_POISON=ON} caught a genuine \texttt{std::pmr::unordered\_map} use-after-reset defect during testing. We disclose all limitations honestly, including host-restricted hardware \texttt{perf} counters (\texttt{perf\_event\_paranoid=4}) and absent \texttt{mimalloc}/\texttt{jemalloc} baselines.
+\end{abstract}
+
+\begin{IEEEkeywords}
+region-based memory management, arena allocator, bump pointer, cache locality, C++20, \texttt{std::pmr}, lock-free multi-core scaling, telemetry, reproducibility.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Dynamic memory allocation remains a critical performance bottleneck in latency-sensitive systems including compilers, game engines, HTTP/RPC servers, and analytical query engines~\cite{wilson1995,berger2002,drepper2007}. General-purpose allocators such as \texttt{glibc malloc} must support arbitrary deallocation order, coalescing, and thread safety across unknown lifetimes, introducing metadata headers, free-list or bin lookups, and tail-latency jitter.
+
+When groups of objects share a lifetime---such as a compiler AST pass, a simulation frame, or a network request---region-based memory management (arena allocation) collapses deallocation into a bulk cursor rewind~\cite{hanson1990,tofte1997,gay1998}. Yet practitioners adopting custom arenas repeatedly face four engineering gaps:
+\begin{enumerate}
+  \item \textbf{Hot-path indirection vs.\ observability:} Adding utilization, alignment-padding, and peak-memory counters often introduces pointer chasing and store-forwarding stalls that erode the bump-pointer advantage over \texttt{std::pmr::monotonic\_buffer\_resource}~\cite{cpp20}.
+  \item \textbf{Safe nested backtracking:} Standard monotonic buffers cannot cheaply rewind speculative scratch allocations without allocating separate child buffers.
+  \item \textbf{Slab blow-up and lifecycle bugs:} A single oversized request can inflate subsequent geometric growth sizes, and manual \texttt{reset()} invalidates pointers silently, causing subtle use-after-reset crashes (especially in \texttt{std::pmr} containers whose destructors run after reset).
+  \item \textbf{Lack of visual, reproducible tooling:} Students and systems engineers rarely have one offline, hardened toolkit pairing a clean library with Workloads A--G benchmarks, live slab visualization, and paper-ready table exports.
+\end{enumerate}
+
+This paper presents \textbf{Arenix}, an incremental systems engineering project addressing all four gaps. Our contributions are:
+\begin{itemize}
+  \item A zero-dependency C++20 region allocator refactored with \textbf{inline cache-line-0 bump pointers} (\texttt{cur\_}, \texttt{end\_}) and an \textbf{$O(1)$ same-block \texttt{rollback()} fast path}, evaluated via an honest before/after ablation study.
+  \item Opt-in compile modes for \textbf{zero-overhead fast paths} (\texttt{ARENIX\_MINIMAL\_STATS}), \textbf{transparent hugepage hints} (\texttt{ARENIX\_ENABLE\_HUGEPAGES}), and \textbf{byte poisoning} (\texttt{ARENIX\_DEBUG\_POISON}), which exposed a real use-after-reset defect in our test suite.
+  \item Full ecosystem portability: \texttt{std::pmr} adapter, lock-free \texttt{alignas(64)} \texttt{ThreadLocalRegion} scaling to 3.66\,B allocs/s at 8 threads, C11 opaque-handle ABI, Python \texttt{ctypes} and Rust FFI wrappers, CMake \texttt{find\_package}, and \texttt{pkg-config}.
+  \item \textbf{Arenix Studio}, a loopback-only, token-authenticated monitoring console built with zero-dependency Rust (multi-line SSE, 250\,ms TTL cache, \texttt{ETag}/\texttt{304}, CSV/Markdown/LaTeX export) and React~19 + Tailwind CSS v4 (zero external CDNs, strict CSP, responsive 360\,px--2560\,px).
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \framedfig{height=1.70in}{figures/fig0_graphical_abstract.png}
+    \subcap{(a) Graphical abstract: \texttt{malloc/free} vs.\ Arenix cache-line-0 region.}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \framedfig{height=1.70in}{figures/fig1_architecture.png}
+    \subcap{(b) Layered architecture and chained $64\,\text{B}$-aligned slab layout.}
+  \end{minipage}
+  \caption{System overview in a single horizontal strip: (a)~fragmentation and lock contention eliminated by contiguous bump allocation and per-core arenas; (b)~inline cache-line-0 fields (\texttt{cur\_}, \texttt{end\_}) inside \texttt{arenix::Region} with isolated oversized blocks.}
+  \label{fig:overview}
+\end{figure*}
+
+\section{Background and Related Work}
+Hanson~\cite{hanson1990} demonstrated that arena allocation eliminates per-object deallocation cost for lifetime-grouped objects, achieving major speedups in C compilers. Tofte and Talpin~\cite{tofte1997} formalized static region inference, while Gay and Aiken~\cite{gay1998} explored explicit regions with reference-counted safety. Berger \textit{et al.}~\cite{berger2002} later cautioned that naive custom allocators often fail to beat modern general-purpose allocators---except \emph{reap}/region allocators, which consistently excel when bulk deallocation matches workload semantics.
+
+For multi-threaded workloads, Hoard~\cite{berger2000} showed that per-thread heaps prevent false sharing and lock contention. Production allocators including \texttt{jemalloc}~\cite{evans2006} and \texttt{mimalloc}~\cite{leijen2019} combine thread-local caching with size-segregated free lists for arbitrary \texttt{free()}. Within C++20~\cite{cpp20}, \texttt{std::pmr::monotonic\_buffer\_resource} standardizes bump allocation over upstream resources, and compilers like LLVM~\cite{lattner2004} embed specialized \texttt{BumpPtrAllocator} implementations. Arenix complements these systems rather than replacing general-purpose \texttt{malloc}, adding LIFO \texttt{checkpoint()}/\texttt{rollback()} with RAII guards, isolated oversized slabs, live padding/event observability, debug poisoning, and an integrated SSE monitoring console.
+
+\section{System Architecture}
+Arenix enforces strict architectural separation: \texttt{arenix\_core} contains zero terminal, HTTP, benchmark, or UI dependencies. Fig.~\ref{fig:overview} illustrates both the high-level motivation and the six-component layout:
+\begin{itemize}
+  \item \textbf{Core Library (\texttt{arenix\_core}):} \texttt{region.hpp/.cpp}, \texttt{pmr.hpp}, \texttt{thread\_local.hpp}, and \texttt{perf.hpp/.cpp}. All slabs are allocated with \texttt{std::align\_val\_t\{64\}} to align with x86-64 cache lines.
+  \item \textbf{C11 FFI Boundary (\texttt{arenix\_c.h}):} Exception-safe, null-safe opaque handles (\texttt{arenix\_region\_t*}) consumed directly by C11, Python \texttt{ctypes} (\texttt{bindings/python/arenix.py}), and safe Rust (\texttt{bindings/rust/}).
+  \item \textbf{Atomic Telemetry (\texttt{telemetry.hpp}):} Writes JSON snapshots to private \texttt{/tmp/arenix-<uid>/} (\texttt{0700}) using \texttt{O\_NOFOLLOW}, mode \texttt{0600}, and atomic \texttt{rename()}, rejecting \texttt{..}, symlinks, and directory targets.
+  \item \textbf{CLI \& Benchmarks:} \texttt{arenix-stat} (\texttt{nvidia-smi}-style readout with \texttt{--explain}, \texttt{--watch}, \texttt{--from}, \texttt{--publish}) and \texttt{arenix-bench} (Workloads A--G with \texttt{p50/p95/p99} percentiles; exits with code~2 on invalid flags).
+  \item \textbf{Rust Backend (\texttt{studio/src/}):} Zero-dependency HTTP server bound exclusively to \texttt{127.0.0.1} with 256-bit session token, \texttt{Host}/\texttt{Origin}/\texttt{Sec-Fetch-Site} guards, strict CSP, 250\,ms TTL cache, FNV-1a \texttt{ETag}/\texttt{304}, RAM \texttt{tmpfs} cache, OS seam (\texttt{os\_mem.rs}), SSE (\texttt{/api/stream}), and export (\texttt{/api/bench/export}).
+  \item \textbf{Studio UI (\texttt{studio/frontend/}):} React~19 + Vite + Tailwind CSS v4 (embedded via \texttt{include\_str!}, zero external CDNs), with Light/Dark themes, \texttt{Ctrl+K} Command Palette, Paper Mode toggle, Workload~G chart, and slab inspector.
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \begin{minipage}[t]{0.285\textwidth}
+    \centering
+    \framedfig{height=1.34in}{figures/studio_overview_light.png}
+    \subcap{(a) Overview (Light, live \texttt{SSE})}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.243\textwidth}
+    \centering
+    \framedfig{height=1.34in}{figures/studio_memory_dark.png}
+    \subcap{(b) Memory Map (\texttt{B0}--\texttt{B6})}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.145\textwidth}
+    \centering
+    \framedfig{height=1.34in}{figures/studio_benchmarks_dark.png}
+    \subcap{(c) Benchmarks}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.285\textwidth}
+    \centering
+    \framedfig{height=1.34in}{figures/studio_palette_dark.png}
+    \subcap{(d) Command Palette (\texttt{Ctrl+K})}
+  \end{minipage}
+  \caption{All four verified Arenix Studio views aligned in a single height-matched row: (a)~Overview with live \texttt{SSE} indicator and health checks; (b)~interactive $64\,\text{B}$ slab inspector and CLI readout; (c)~Benchmarks Lab with \texttt{p50/p95/p99}, Paper Mode, CSV/MD/LaTeX export, and Workload~G; (d)~12-action \texttt{Ctrl+K} Command Palette.}
+  \label{fig:studio}
+\end{figure*}
+
+\section{Core Design and Incremental Optimizations}
+
+\subsection{Inline Cache-Line-0 Bump Pointer}
+In the initial v1.0 baseline, \texttt{Region::allocate()} dereferenced \texttt{current\_} four to five times per call (checking \texttt{is\_oversized}, reading \texttt{capacity}, \texttt{offset}, and \texttt{data}, and writing \texttt{offset} back), and even \texttt{ARENIX\_MINIMAL\_STATS=ON} updated \texttt{stats\_.used\_bytes} on every call.
+
+We moved six hot fields directly onto cache line~0 of \texttt{Region}: \texttt{cur\_}, \texttt{end\_}, \texttt{head\_}, \texttt{current\_}, \texttt{base\_used\_}, and \texttt{base\_padding\_}. When \texttt{current\_} is null or holds a used oversized slab, \texttt{set\_current()} sets \texttt{end\_ = cur\_}, so any valid request (\texttt{size != 0}) naturally fails the bounds check and delegates to \texttt{allocate\_slow()}---removing both the null check and the \texttt{!is\_oversized} branch from the fast path:
+
+\begin{lstlisting}[language=C++]
+const uintptr_t cur = reinterpret_cast<uintptr_t>(cur_);
+const uintptr_t end = reinterpret_cast<uintptr_t>(end_);
+if (size != 0 && is_power_of_two(alignment)) [[likely]] {
+  const size_t mask = alignment - 1;
+  if (cur <= numeric_limits<uintptr_t>::max() - mask) [[likely]] {
+    const uintptr_t aligned = (cur + mask) & ~mask;
+    if (aligned <= end && size <= end - aligned) [[likely]] {
+#ifndef ARENIX_MINIMAL_STATS
+      const size_t pad = static_cast<size_t>(aligned - cur);
+      stats_.used_bytes += pad + size;
+      stats_.alignment_padding += pad;
+      if (stats_.used_bytes > stats_.peak_bytes)
+        stats_.peak_bytes = stats_.used_bytes;
+      ++stats_.successful_allocations;
+#endif
+      cur_ = reinterpret_cast<uint8_t*>(aligned + size);
+      return reinterpret_cast<void*>(aligned);
+    }
+  }
+}
+return allocate_slow(size, alignment);
+\end{lstlisting}
+
+Under \texttt{ARENIX\_MINIMAL\_STATS=ON}, the hot path shrinks to power-of-two masking, one overflow-safe bounds check, and one pointer store (\texttt{cur\_ = aligned + size}). Calling \texttt{stats()} or \texttt{snapshot\_blocks()} derives live \texttt{used\_bytes} lazily as \texttt{base\_used\_ + (cur\_ - current\_->data)}, preserving exact \texttt{used\_bytes}, \texttt{remaining\_bytes}, and \texttt{peak\_bytes} with zero hot-path overhead (fixing a v1.0 bug where \texttt{peak\_bytes} reported \texttt{0\,B}).
+
+\subsection{\texorpdfstring{$O(1)$}{O(1)} Same-Block Rollback and RAII Guards}
+Checkpoints enforce a LIFO nested contract storing \texttt{(owner, block, offset, used\_bytes, alignment\_padding, reset\_epoch)}. A fast check on \texttt{cp.block == current\_} validates \texttt{cp.offset} against \texttt{current\_->offset} and rewinds \texttt{cur\_} in $O(1)$ without scanning from \texttt{head\_}. Under \texttt{ARENIX\_MINIMAL\_STATS=ON}, fast-path \texttt{Checkpoint}/\texttt{Rollback} writes to the 32-entry event ring are also skipped. \texttt{CheckpointGuard} automates rollback on scope exit unless \texttt{.commit()}/\texttt{.dismiss()} is called.
+
+\subsection{Oversized Isolation, Hugepages, and Poisoning}
+Under \texttt{GrowthPolicy::Geometric2x}, requests exceeding \texttt{next\_regular} allocate a dedicated slab marked \texttt{is\_oversized = true} without updating \texttt{last\_regular\_capacity\_}, preventing one large request from doubling future slabs. After \texttt{reset()}, \texttt{allocate\_slow()} skips retained oversized slabs for small regular requests so a tiny allocation does not pin a multi-MiB block. Two opt-in CMake flags support scale and debugging:
+\begin{itemize}
+  \item \textbf{\texttt{ARENIX\_ENABLE\_HUGEPAGES}:} Applies best-effort Linux \texttt{madvise(..., MADV\_HUGEPAGE)} on slabs $\ge 2\,\text{MiB}$ to reduce TLB misses; unsupported kernels/cgroups silently fall back.
+  \item \textbf{\texttt{ARENIX\_DEBUG\_POISON}:} Fills fresh slabs with \texttt{0xAA} and reclaimed bytes (\texttt{reset()}/\texttt{rollback()}) with \texttt{0xDD}, immediately exposing uninitialized reads and use-after-reset bugs.
+\end{itemize}
+
+\subsection{Multi-Core Scaling and Polyglot FFI}
+Rather than locking \texttt{Region}, \texttt{ThreadLocalRegion} wraps each thread's arena in \texttt{struct alignas(64) AlignedRegionSlot}, eliminating atomics and false sharing~\cite{berger2000,drepper2007}. Non-C++ ecosystems call the same core via \texttt{include/arenix/arenix\_c.h}, supported by \texttt{pkg-config} (\texttt{arenix.pc}), opt-in shared library builds (\texttt{ARENIX\_BUILD\_SHARED=ON}), Python \texttt{ctypes}, and safe Rust (\texttt{!Send}, \texttt{!Sync}).
+
+\section{Observability, Security, and Arenix Studio}
+Arenix Studio runs inside a hardened 4-stage Docker image (\texttt{node:22-bookworm-slim} $\to$ \texttt{debian:bookworm-slim} C++ $\to$ \texttt{rust:1-bookworm} $\to$ non-root \texttt{debian:bookworm-slim}, UID~1000, read-only rootfs, \texttt{cap\_drop: [ALL]}, cgroup v2 \texttt{512\,MiB} RAM / \texttt{1\,GiB} swap limit, \texttt{128\,MiB} RAM \texttt{tmpfs} at \texttt{/tmp/arenix-cache}, \texttt{network\_mode: "host"} bound strictly to \texttt{127.0.0.1:7878}).
+
+Five caching and locality layers operate together: (1)~C++20 $64\,\text{B}$ arena locality; (2)~Rust in-memory \texttt{250\,ms} TTL status cache (\texttt{0.72\,ms MISS} $\to$ \texttt{0.00\,ms HIT}); (3)~FNV-1a \texttt{ETag}/\texttt{304} (\texttt{0\,B} body) with \texttt{Cache-Control: no-cache} on unhashed JS/CSS assets; (4)~Docker RAM \texttt{tmpfs} benchmark cache (\texttt{TMPFS-HIT} in \texttt{0.03\,ms}); and (5)~optional Linux \texttt{perf\_event\_open} counters (\texttt{restricted} when \texttt{perf\_event\_paranoid=4}).
+
+Real-time telemetry streams over authenticated SSE (\texttt{GET /api/stream}, capped at 8 clients). Live verification caught that pretty-printed JSON newlines truncate single-line SSE \texttt{data:} frames in \texttt{EventSource}; prefixing every line with \texttt{data: } ensures full WHATWG compliance. Fig.~\ref{fig:studio} shows all four verified views in one aligned row.
+
+\begin{table*}[t]
+\centering
+\caption{Incremental Optimization Ablation (Before vs.\ After Refactoring) and Baselines. Median ns/op Across 7 Repetitions After 1 Warmup (\texttt{50,000} Iters, \texttt{geometric2x}, GCC 13.3.0 \texttt{Release}). Lower Is Faster.}
+\label{tab:ablation}
+\footnotesize
+\setlength{\tabcolsep}{5.5pt}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+& & \multicolumn{3}{c}{\textbf{Default Telemetry Mode}} & \multicolumn{5}{c}{\textbf{\texttt{ARENIX\_MINIMAL\_STATS=ON} (6/6 Sweep)}} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-10}
+ID & Workload & Before & After & $\Delta$ & Before & \textbf{After} & $\Delta$ & \texttt{std::pmr} & \texttt{malloc+free} \\
+\midrule
+A & Allocation Heavy (32\,B) & 2.79 & 1.69 & $-39.4\%$ & 2.27 & \textbf{0.97} & $-57.3\%$ & 3.59 & 26.04 \\
+B & Short-Lived Objects      & 4.01 & 1.68 & $-58.1\%$ & 1.74 & \textbf{0.60} & $-65.5\%$ & 1.56 & 10.12 \\
+C & Mixed-Size \& Alignment  & 5.52 & 2.38 & $-56.9\%$ & 2.45 & \textbf{1.62} & $-33.9\%$ & 7.88 & 30.71 \\
+D & Bulk Reset               & 1.94 & 1.68 & $-13.4\%$ & 1.66 & \textbf{0.60} & $-63.9\%$ & 1.57 & 10.05 \\
+E & Checkpoint \& Rollback   & 3.30 & 2.99 & $-9.4\%$  & 2.71 & \textbf{1.39} & $-48.7\%$ & 2.43 &  9.29 \\
+F & Capacity Growth (4\,KiB) & 3.12 & 2.47 & $-20.8\%$ & 2.65 & \textbf{1.80} & $-32.1\%$ & 8.05 & 30.15 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \framedfig{width=\dimexpr\textwidth-0.7pt\relax}{figures/fig2_before_after.png}
+    \subcap{(a) Before vs.\ After latency ablation (\texttt{ns/op}).}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \framedfig{width=\dimexpr\textwidth-0.7pt\relax}{figures/fig3_latency_af.png}
+    \subcap{(b) Workloads A--F median latency vs.\ baselines.}
+  \end{minipage}
+  \caption{Single-threaded evaluation row: (a)~cache-line-0 refactoring cuts Default latency by $9.4\%$--$58.1\%$ and \texttt{ARENIX\_MINIMAL\_STATS=ON} by $32.1\%$--$65.5\%$; (b)~\texttt{ARENIX\_MINIMAL\_STATS=ON} wins all 6/6 workloads against \texttt{std::pmr} ($1.75\times$--$4.86\times$) and \texttt{malloc+free} ($6.7\times$--$26.9\times$).}
+  \label{fig:eval_af}
+\end{figure*}
+
+\section{Experimental Methodology}
+All benchmarks ran on one physical host for apples-to-apples comparisons:
+\begin{itemize}
+  \item \textbf{CPU \& Cache (\texttt{lscpu}):} 13th Gen Intel Core i7-13620H (10C/16T, hybrid 6P+4E); L1d 416\,KiB (10$\times$), L1i 448\,KiB (10$\times$), L2 9.5\,MiB (7$\times$), L3 24\,MiB (1$\times$).
+  \item \textbf{Software:} Ubuntu 24.04.5 LTS, Linux \texttt{6.8.0-138-generic x86\_64}, GCC \texttt{13.3.0} (\texttt{-std=c++20}, \texttt{Release}); portability verified on Clang \texttt{18.1.3}.
+  \item \textbf{Protocol:} Workloads A--F run 1 warmup + 7 measured reps (\texttt{iters=50,000}, \texttt{capacity=65,536\,B}, \texttt{geometric2x}) reporting median ns/op with \texttt{asm volatile("" : : "r,m"(p) : "memory")} barriers. Workload~E conservatively compares heap-backed Arenix against a \emph{stack-backed} 512\,B \texttt{std::pmr} scratch buffer.
+  \item \textbf{Workload~G:} Atomic start-gate scaling over $\{1, 2, 4, 8\}$ threads (\texttt{50,000} ops/thread, best of 2 timed passes).
+  \item \textbf{Absent Baselines \& Counters:} \texttt{mimalloc} and \texttt{jemalloc} are absent on the host (auto-skipped via CMake \texttt{PkgConfig}); hardware \texttt{perf} counters are blocked by \texttt{perf\_event\_paranoid=4}. No numbers are estimated or fabricated.
+\end{itemize}
+
+\begin{figure*}[t]
+  \centering
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \framedfig{width=\dimexpr\textwidth-0.7pt\relax}{figures/fig4_speedup_heatmap.png}
+    \subcap{(a) Relative speedup vs.\ \texttt{std::pmr} and \texttt{malloc+free}.}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.49\textwidth}
+    \centering
+    \framedfig{width=\dimexpr\textwidth-0.7pt\relax}{figures/fig5_multicore_g.png}
+    \subcap{(b) Workload~G multi-core throughput (M\,allocs/s).}
+  \end{minipage}
+  \caption{Speedup and scalability row: (a)~values right of the dashed $1.0\times$ parity line indicate Arenix beats the baseline; (b)~lock-free \texttt{ThreadLocalRegion} scales to 3,658.5\,M allocs/s (3.66\,B/s) at 8 threads, up to $52.5\times$ faster than \texttt{glibc malloc+free}.}
+  \label{fig:eval_scale}
+\end{figure*}
+
+\section{Evaluation and Results}
+
+\subsection{Optimization Ablation and Workloads A--F}
+Table~\ref{tab:ablation} and Fig.~\ref{fig:eval_af} isolate the impact of moving \texttt{cur\_}/\texttt{end\_} inline onto cache line~0 and fast-pathing same-block \texttt{rollback()}. Before refactoring, \texttt{ARENIX\_MINIMAL\_STATS=ON} narrowly trailed \texttt{std::pmr} on B ($0.99\times$), D ($0.98\times$), and E ($0.94\times$). Afterward, \texttt{ARENIX\_MINIMAL\_STATS=ON} wins \textbf{6/6 workloads}:
+\begin{itemize}
+  \item \textbf{vs.\ \texttt{std::pmr}:} $3.70\times$ (A), $2.60\times$ (B), $4.86\times$ (C), $2.62\times$ (D), $1.75\times$ (E), and $4.47\times$ (F).
+  \item \textbf{vs.\ \texttt{malloc+free}:} $26.9\times$ (A), $16.9\times$ (B), $18.9\times$ (C), $16.8\times$ (D), $6.7\times$ (E), and $16.8\times$ (F).
+\end{itemize}
+Default full-telemetry mode still beats \texttt{malloc+free} by $3.0\times$--$16.4\times$ on every workload and beats \texttt{std::pmr} on A ($2.22\times$), C ($3.35\times$), and F ($3.19\times$), while remaining within $0.86\times$--$0.94\times$ on B, D, and E (Fig.~\ref{fig:eval_scale}a). Sub-nanosecond latency ($0.60\,\text{ns/op}$, $\approx 2.9$ cycles at 4.9\,GHz turbo) arises from superscalar IPC over an L1/L2-warm region with zero store-forwarding stalls.
+
+\subsection{Workload G: Multi-Core Scaling}
+Table~\ref{tab:scaling} and Fig.~\ref{fig:eval_scale}b report aggregate throughput for \texttt{ThreadLocalRegion} versus \texttt{glibc malloc+free}. At 8 threads under \texttt{ARENIX\_MINIMAL\_STATS=ON}, Arenix sustains \textbf{3,658.5\,M allocs/s} (\textbf{48.8$\times$} vs.\ \texttt{malloc}), peaking at \textbf{52.5$\times$} speedup at 2 threads. Default full-telemetry mode reaches \textbf{1,279.4\,M allocs/s} at 4 threads (\textbf{38.6$\times$} vs.\ \texttt{malloc}).
+
+\begin{table}[t]
+\centering
+\caption{Workload~G Multi-Threaded Scaling (M\,allocs/s, \texttt{ARENIX\_MINIMAL\_STATS=ON}, 50,000 Ops/Thread, i7-13620H Hybrid 6P+4E).}
+\label{tab:scaling}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rrrrrr}
+\toprule
+Thr & Arenix & Eff. & \texttt{malloc} & Eff. & Speedup \\
+\midrule
+1 &   655.3 & 100.0\% & 23.5 & 100.0\% & 27.9$\times$ \\
+2 & 1,589.2 & 121.3\% & 30.3 &  64.3\% & 52.5$\times$ \\
+4 & 3,301.1 & 125.9\% & 86.5 &  92.0\% & 38.1$\times$ \\
+8 & 3,658.5 &  69.8\% & 75.0 &  39.9\% & 48.8$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reclamation Cost, Accounting, and Safety Validation}
+Fig.~\ref{fig:impact}a confirms constant-cost bulk reclamation with \texttt{RetainBlocks}: \texttt{reset()} finishes in \textbf{19.1--54.0\,ns} on single-block workloads (A--E) and \textbf{47.0\,ns} across 10 blocks (F). Alignment overhead stays \textbf{0.0\%} on uniform workloads and \textbf{2.5\%} on mixed-alignment workloads (C, F)---well below the $5\%$ threshold.
+
+Critically, \textbf{\texttt{ARENIX\_DEBUG\_POISON=ON} validated itself on its first run} by triggering an AddressSanitizer \texttt{SEGV} at \texttt{0xdddddddddddddddd} inside \texttt{std::pmr::unordered\_map::\textasciitilde unordered\_map()} in \texttt{test\_pmr\_adapter()}. The container had outlived \texttt{region.reset()}, so libstdc++ walked poisoned hash-node pointers during destruction. Without poisoning, the test silently read stale memory. Scoping PMR containers before \texttt{reset()} fixed the defect permanently.
+
+\begin{figure*}[t]
+  \centering
+  \begin{minipage}[t]{0.48\textwidth}
+    \centering
+    \framedfig{height=1.90in}{figures/fig7_reset_cost.png}
+    \subcap{(a) Constant-cost \texttt{reset()} latency and alignment padding.}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.50\textwidth}
+    \centering
+    \framedfig{height=1.90in}{figures/fig6_usecases_map.png}
+    \subcap{(b) Six application domains mapped to Arenix primitives.}
+  \end{minipage}
+  \caption{Reclamation overhead and practical adoption row: (a)~\texttt{RetainBlocks} \texttt{reset()} stays between 19.1 and 54.0\,ns with $\le 2.5\%$ alignment padding; (b)~Arenix primitives mapped directly to compilers, games, servers, analytics, FFI, and systems education.}
+  \label{fig:impact}
+\end{figure*}
+
+\section{Use Cases, Threats to Validity, and Conclusion}
+
+\subsection{Real-World Use Cases}
+Arenix applies wherever allocations share grouped lifetimes (Fig.~\ref{fig:impact}b): (1)~\textbf{Compilers \& Parsers} (AST/IR graphs and speculative \texttt{CheckpointGuard} backtracking; \textbf{4.86$\times$} vs.\ \texttt{std::pmr} on WL-C); (2)~\textbf{Game Engines \& Physics} (\textbf{19--54\,ns} frame resets with zero GC pause); (3)~\textbf{Web \& RPC Servers} (lock-free \texttt{ThreadLocalRegion} per-request arenas at \textbf{3.66\,B/s}); (4)~\textbf{Query Engines} (\texttt{Geometric2x} growth, isolated oversized slabs, \texttt{MADV\_HUGEPAGE}); (5)~\textbf{Polyglot FFI} (opaque \texttt{arenix\_c.h} for Python, Rust, Go, C11); and (6)~\textbf{Systems Education} (visualizing alignment padding, cache lines, and use-after-reset bugs live).
+
+\subsection{Threats to Validity and Limitations}
+Arenix targets grouped lifetimes only; it does not invoke C++ destructors automatically on \texttt{reset()}/\texttt{rollback()} and does not replace \texttt{malloc}, \texttt{jemalloc}, or \texttt{mimalloc} for arbitrary individual \texttt{free()}. The hybrid i7-13620H (6P+4E) causes dynamic turbo variance, producing $>100\%$ efficiency ($121\%$--$126\%$) at 2T/4T relative to 1T (reported raw). The host sets \texttt{perf\_event\_paranoid=4}, blocking unprivileged L1d/LLC/branch miss collection, and omits \texttt{mimalloc}/\texttt{jemalloc} (auto-detected via CMake when present). Host telemetry targets Linux, with macOS/Windows seams stubbed in \texttt{studio/src/os\_mem.rs}.
+
+\subsection{Conclusion and Reproducibility}
+By placing \texttt{cur\_}/\texttt{end\_} inline onto cache line~0 and fast-pathing same-block \texttt{rollback()}, Arenix wins \textbf{6/6} Workloads A--F over \texttt{std::pmr} (\textbf{1.75$\times$--4.86$\times$}) and \texttt{glibc malloc+free} (\textbf{6.7$\times$--26.9$\times$}), scales to \textbf{3.66\,B allocs/s} at 8 threads, catches real use-after-reset defects via \texttt{ARENIX\_DEBUG\_POISON}, and pairs the core library with a hardened SSE telemetry console. All 11 CTest checks (14 unit/security groups) pass under GCC~13.3.0 Release, GCC Debug ASan+UBSan, Clang~18.1.3 Release, \texttt{ARENIX\_MINIMAL\_STATS=ON}, \texttt{ARENIX\_DEBUG\_POISON=ON} + ASan, and \texttt{ARENIX\_ENABLE\_HUGEPAGES=ON}, plus packaging (\texttt{find\_package}, \texttt{pkg-config}, Python \texttt{ctypes}, Rust FFI) and Rust Studio tests (5/5):
+
+\noindent\begin{minipage}{\columnwidth}
+\begin{lstlisting}[language=bash]
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+cmake -S . -B build-fast -DCMAKE_BUILD_TYPE=Release \
+  -DARENIX_MINIMAL_STATS=ON && cmake --build build-fast -j
+ctest --test-dir build --output-on-failure
+./build-fast/arenix-bench --workload all --iters 50000 --reps 7 --table
+bash scripts/verify_package.sh && bash scripts/run_docker.sh up
+\end{lstlisting}
+\end{minipage}
+
+\IEEEtriggeratref{5}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
