@@ -112,6 +112,9 @@ pub fn load_snapshots(dir: &Path) -> Vec<SnapshotEntry> {
         let age_ms = now.saturating_sub(ts);
         let pid_alive = os_mem::pid_exists(pid);
 
+        let stats_obj = json::get_object(&raw, "stats").unwrap_or(&raw);
+        let metrics_obj = json::get_object(&raw, "metrics").unwrap_or(&raw);
+
         list.push(SnapshotEntry {
             file: name,
             pid,
@@ -120,18 +123,18 @@ pub fn load_snapshots(dir: &Path) -> Vec<SnapshotEntry> {
             label: json::get_str(&raw, "label").unwrap_or_else(|| "arenix".to_string()),
             workload: json::get_str(&raw, "workload").unwrap_or_else(|| "unknown".to_string()),
             policy: json::get_str(&raw, "growth_policy").unwrap_or_else(|| "unknown".to_string()),
-            total_capacity: json::get_u64(&raw, "total_capacity").unwrap_or(0),
-            used_bytes: json::get_u64(&raw, "used_bytes").unwrap_or(0),
-            peak_bytes: json::get_u64(&raw, "peak_bytes").unwrap_or(0),
-            alignment_padding: json::get_u64(&raw, "alignment_padding").unwrap_or(0),
-            failed_allocations: json::get_u64(&raw, "failed_allocations").unwrap_or(0),
-            successful_allocations: json::get_u64(&raw, "successful_allocations").unwrap_or(0),
-            growth_events: json::get_u64(&raw, "growth_events").unwrap_or(0),
-            active_blocks: json::get_u64(&raw, "active_blocks").unwrap_or(0),
-            alloc_ns: json::get_f64(&raw, "alloc_ns").unwrap_or(0.0),
-            malloc_alloc_ns: json::get_f64(&raw, "malloc_alloc_ns").unwrap_or(0.0),
-            pmr_alloc_ns: json::get_f64(&raw, "pmr_alloc_ns").unwrap_or(0.0),
-            throughput_m: json::get_f64(&raw, "throughput_m").unwrap_or(0.0),
+            total_capacity: json::get_u64(stats_obj, "total_capacity").unwrap_or(0),
+            used_bytes: json::get_u64(stats_obj, "used_bytes").unwrap_or(0),
+            peak_bytes: json::get_u64(stats_obj, "peak_bytes").unwrap_or(0),
+            alignment_padding: json::get_u64(stats_obj, "alignment_padding").unwrap_or(0),
+            failed_allocations: json::get_u64(stats_obj, "failed_allocations").unwrap_or(0),
+            successful_allocations: json::get_u64(stats_obj, "successful_allocations").unwrap_or(0),
+            growth_events: json::get_u64(stats_obj, "growth_events").unwrap_or(0),
+            active_blocks: json::get_u64(stats_obj, "active_blocks").unwrap_or(0),
+            alloc_ns: json::get_f64(metrics_obj, "alloc_ns").unwrap_or(0.0),
+            malloc_alloc_ns: json::get_f64(metrics_obj, "malloc_alloc_ns").unwrap_or(0.0),
+            pmr_alloc_ns: json::get_f64(metrics_obj, "pmr_alloc_ns").unwrap_or(0.0),
+            throughput_m: json::get_f64(metrics_obj, "throughput_m").unwrap_or(0.0),
             raw_json: raw,
         });
     }

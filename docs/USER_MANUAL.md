@@ -523,7 +523,7 @@ bash scripts/run_studio.sh
 | `utilization_pct` | `used_bytes / total_capacity * 100`. | `>= 50%` (geometric growth leaves headroom). |
 | `padding_pct` | `alignment_padding / used_bytes * 100`. | `< 5%` (group similarly aligned types to lower it). |
 | `growth_events` | Number of extra blocks allocated after `head_`. | `0` in steady state when sized near `peak_bytes`. |
-| `perf` status | Hardware L1d/LLC/branch counters via Linux `perf_event_open`. | `available` (`perf_event_paranoid <= 2` or `CAP_PERFMON`/`CAP_SYS_ADMIN`/root); `restricted` otherwise. |
+| `perf` status | Grouped `PERF_FORMAT_GROUP` counters (`cycles`, `instructions`/IPC, `L1d`, `LLC`, `branch`, `dTLB`). | `available` (`perf_event_paranoid <= 2` or `CAP_PERFMON`/`CAP_SYS_ADMIN`/root); `restricted` otherwise. *(Note: Linux sysctl resets to `4` on reboot unless persisted via `/etc/sysctl.d/`.)* |
 
 ### Exact Reproduction Commands (Used in `docs/benchmarks.md`)
 

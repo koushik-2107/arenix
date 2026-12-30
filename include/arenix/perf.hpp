@@ -8,15 +8,24 @@ namespace arenix {
 struct PerfMetrics {
     bool available = false;
     std::string status = "restricted";
+    std::uint64_t cycles = 0;
+    std::uint64_t instructions = 0;
     std::uint64_t l1d_misses = 0;
     std::uint64_t llc_misses = 0;
     std::uint64_t branch_misses = 0;
+    std::uint64_t dtlb_load_misses = 0;
+    [[nodiscard]] double ipc() const noexcept {
+        return cycles > 0 ? static_cast<double>(instructions) / static_cast<double>(cycles) : 0.0;
+    }
 };
 
-/// Optional Linux perf_event_open hardware counter group (L1d / LLC / branch misses).
+/// Optional Linux perf_event_open hardware counter group (PERF_FORMAT_GROUP):
+/// cycles, instructions (IPC), L1d/LLC/branch misses, and dTLB load misses.
 /// Fails gracefully and reports "restricted" when perf_event_paranoid >= 3 without CAP_PERFMON.
 class PerfCounterGroup {
 public:
+    static constexpr std::size_t kCounterCount = 6;
+
     PerfCounterGroup() noexcept;
     ~PerfCounterGroup() noexcept;
 
@@ -31,9 +40,10 @@ public:
     [[nodiscard]] PerfMetrics read() const noexcept;
 
 private:
-    int l1d_fd_ = -1;
-    int llc_fd_ = -1;
-    int branch_fd_ = -1;
+    int leader_fd_ = -1;
+    int fds_[kCounterCount] = {-1, -1, -1, -1, -1, -1};
+    std::uint64_t ids_[kCounterCount] = {0, 0, 0, 0, 0, 0};
+    bool in_group_[kCounterCount] = {false, false, false, false, false, false};
     bool available_ = false;
     std::string status_;
 };

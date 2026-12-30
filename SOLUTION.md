@@ -181,9 +181,9 @@ General-purpose allocators (`glibc malloc`/`free`) optimize for arbitrary object
 
 1. ~~`docs/architecture.md`~~ — **Fixed in Phase 1** (synced to React 19 + Tailwind CSS v4, `allocator.hpp`, `build_config.hpp`, ADR-08, and v1.1/Phase 1 numbers).
 2. ~~`docs/security.md`~~ — **Fixed in Phase 1** (synced `all|a..g`, `/api/stream`, `/api/bench/export`, `/api/cache/clear`, `ARENIX_DEBUG_GUARD_PAGES`, and `build_config.hpp`).
-3. `studio/frontend/src/App.jsx` defaults the live runner `reps` input to `'5'`, whereas `docs/benchmarks.md` and `research/paper.tex` standardize on `7` reps.
+3. ~~`studio/frontend/src/App.jsx`~~ — **Fixed in Phase 3** (default `reps` updated to `'7'` matching `docs/benchmarks.md` and `research/paper.tex`).
 4. `docs/images/dashboard-benchmarks-dark.png` (and copied `research/figures/studio_benchmarks_dark.png`) was captured prior to the multi-line SSE framing fix (shows `● Poll`), whereas `studio_overview_light.png` shows live `● SSE`.
-5. `studio/src/main.rs` LaTeX export (`export_benchmark`) outputs Workloads A–F but omits the Workload G scaling table (unlike CSV and Markdown exports).
+5. ~~`studio/src/main.rs` LaTeX export~~ — **Fixed in Phase 3** (`export_benchmark()` now emits the Workload G `booktabs` scaling table when present).
 
 ---
 
@@ -243,7 +243,7 @@ General-purpose allocators (`glibc malloc`/`free`) optimize for arbitrary object
 | Docker cgroup v2 limits | `512 MiB` RAM (`mem_limit: 512m`), `1 GiB` RAM+swap (`memswap_limit: 1g`), `2.0` CPUs |
 | Docker RAM `tmpfs` cache | `/tmp/arenix-cache`, `128 MiB`, `noexec,nosuid`, mode `0700` |
 | Directory disk usage | `build/` `1.8M`, `build-san/` `18M`, `studio/target/` `24M`, `studio/frontend/node_modules/` `105M`, `docs/` `2.4M`, `research/` `6.2M` |
-| Automated checks | `11` CTest checks (`19` test groups in `region_test.cpp`) across `8` build modes (Default, `MinimalStats`, ASan+UBSan+Shared, Poison+ASan, Hugepages, Guard Pages `SIGSEGV`, Hugepages+Poison, Clang 18) · `5` Rust tests (`cargo test --locked`) · Python `ctypes` & Rust `arenix-sys` FFI smoke · Docker multi-stage build |
+| Automated checks | `11` CTest checks (`19` test groups in `region_test.cpp`) across `8` build modes (`build`, `build-fast`, `build-san`, `build-clang` re-verified warning-free in Phase 3) · `7` Rust tests (`cargo test --locked`) · Python `ctypes` & Rust `arenix-sys` FFI smoke · Docker multi-stage build |
 | `research/paper.pdf` | `6` balanced IEEE conference pages (`IEEEtran`), `3.2 MB`, `0` warnings / `0` errors |
 
 ---
@@ -304,7 +304,7 @@ arenix/
 | `.agents/rules/core.md` | 33 | Persistent engineering rules covering architecture, YAGNI, unified full-stack discipline, security, verification, and lightweight session context. |
 | `.agents/skills/engineering/SKILL.md` | 69 | Unified engineering workflow skill across architecture, full-stack, DB, AI/ML, testing, debugging, security, performance, DevOps. |
 | `.agents/skills/git/SKILL.md` | 73 | Safe Git/GitHub workflow skill (branching, Conventional Commits, atomic commits, PRs, safety gates). |
-| `.github/workflows/ci.yml` | 109 | 4 jobs on `ubuntu-24.04`: `cpp-matrix` (GCC/Clang × Release/MinimalStats/ASan+UBSan+Shared/Poison+ASan/Hugepages/GuardPages), `package-consumer` (`verify_package.sh` + Rust FFI smoke test), `rust-studio` (Node 22 Vite build + `cargo test --locked` + release build), and `docker-build`. |
+| `.github/workflows/ci.yml` | 119 | 4 jobs on `ubuntu-24.04`: `cpp-matrix` (GCC/Clang × Release/MinimalStats/ASan+UBSan+Shared/Poison+ASan/Hugepages/Hugepages+Poison/GuardPages + optional `libjemalloc-dev` `LD_PRELOAD` bench smoke), `package-consumer` (`verify_package.sh` + Rust FFI smoke test), `rust-studio` (Node 22 Vite build + `cargo test --locked` + release build), and `docker-build`. |
 
 #### Public C++20 & C11 Headers (`include/arenix/`)
 | File | Lines | Contents |
@@ -314,7 +314,7 @@ arenix/
 | `include/arenix/thread_local.hpp` | 166 | `alignas(64)` `AlignedRegionSlot`, `thread_local_region()`, `ThreadLocalRegion`, and cross-thread `RegionPool` (`acquire()`, `release()`, RAII `Lease` via `acquire_scoped()`, `max_pooled` cap, `pooled_count()`). |
 | `include/arenix/pmr.hpp` | 42 | `RegionResource final : public std::pmr::memory_resource` adapter (no-op `do_deallocate`, throws `std::bad_alloc` on failure). |
 | `include/arenix/arenix_c.h` | 130 | `ARENIX_API`-exported `extern "C"` ABI: opaque `arenix_region_t`, `arenix_growth_policy_t`, `arenix_reset_policy_t`, `arenix_checkpoint_t` (`owner_id`, `oversized_head`), `arenix_stats_t`, `arenix_block_snapshot_t`, `arenix_event_t`, and `create`/`create_ex`/`alloc`/`alloc_zeroed`/`try_extend`/`reset`/`checkpoint`/`rollback`/`stats`/`snapshot_blocks`/`snapshot_events`/`destroy`. |
-| `include/arenix/perf.hpp` | 44 | `PerfMetrics`, `PerfCounterGroup` (`start`/`stop`/`read`), and `detect_perf_status()`. |
+| `include/arenix/perf.hpp` | 54 | `PerfMetrics` (`cycles`, `instructions`, `ipc()`, `l1d_misses`, `llc_misses`, `branch_misses`, `dtlb_load_misses`), grouped `PerfCounterGroup` (`kCounterCount = 6`, `start`/`stop`/`read`), and `detect_perf_status()`. |
 | `include/arenix/telemetry.hpp` | 32 | `TelemetryMeta`, `default_telemetry_dir()`, and `write_telemetry_snapshot()`. |
 
 #### Core Implementation (`src/`), CLI, Benchmarks, Examples & Tests
@@ -322,10 +322,10 @@ arenix/
 | :--- | ---: | :--- |
 | `src/region.cpp` | 956 | `checked_align_up()`, `next_region_id()`, `free_block()` (handles intrusive headers, skips external, `munmap`s mmap, else `operator delete`), `to_string()`, heap/SBO/move `Region` ctors, `allocate_block()` (`PROT_NONE` guard pages, `2 MiB`-aligned `mmap` THP with trailing-page intrusive header, `0xAA` poison), segregated `oversized_head_`/`oversized_free_` lists, `allocate_zeroed()`, `try_extend()`, `release_unused_pages()` (`MADV_DONTNEED`), `allocate_slow()`, `reset()` (`0xDD` poison + `ReleaseExtraBlocks`), `checkpoint()`, `rollback()` (zero-call cache-line-0 `O(1)` fast path), `snapshot_blocks()`, `snapshot_events()`, lazy `stats()`. |
 | `src/arenix_c.cpp` | 201 | Null-safe, exception-safe (`nothrow`) `ARENIX_API` C11 wrapper struct `arenix_region` delegating to `arenix::Region` (including `create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, `snapshot_events`). |
-| `src/perf.cpp` | 176 | Reads `/proc/sys/kernel/perf_event_paranoid` + `/proc/self/status` `CapEff` (`CAP_PERFMON`/`CAP_SYS_ADMIN`/root); opens Linux `SYS_perf_event_open` fds for L1d read misses, LLC read misses, and branch misses (live at `perf_event_paranoid=2` on host; reports exact `errno` or `restricted` gracefully when blocked). |
+| `src/perf.cpp` | 269 | Reads `/proc/sys/kernel/perf_event_paranoid` + `/proc/self/status` `CapEff` (`CAP_PERFMON`/`CAP_SYS_ADMIN`/root); uses `PERF_FORMAT_GROUP | PERF_FORMAT_ID` leader fd for atomic single-`ioctl`/`read()` snapshots across `cycles`, `instructions`, `L1d`, `LLC`, `branch`, and `dTLB` misses, with standalone-fd fallback on hybrid P/E-core PMUs. |
 | `src/telemetry.cpp` | 214 | `json_escape()`, `ensure_private_dir()` (`0700`, UID + non-symlink check), `write_all()`, `default_telemetry_dir()` (`/tmp/arenix-<uid>`), `write_telemetry_snapshot()` (`schema_version: 1`, `stats`, `metrics`, `perf_status`, dynamic `std::vector<BlockSnapshot>`, `blocks_total`, `blocks_truncated`, up to `32` `events`, `O_NOFOLLOW` mode `0600` temp + `rename()`). |
 | `cli/arenix_stat.cpp` | 600 | `nvidia-smi`-style terminal profiler reusing `arenix::detect_perf_status()`, supporting `--demo`, `--workload mixed\|a`, `--policy none\|fixed\|geometric2x`, `--allocs`, `--capacity`, `--explain`, `--json`, `--watch`, `--interval`, `--frames`, `--quiet`, `--exit-with-parent`, `--from SNAPSHOT.json`, `--publish SNAPSHOT.json`, with strict numeric validation and exit code `2` on invalid input. |
-| `benchmarks/arenix_bench.cpp` | 905 | Reproducible Workloads **A–F** + multi-threaded **G** (`ThreadLocalRegion` vs `malloc`), optional `mimalloc`/`jemalloc` baselines (`LD_PRELOAD` for Ubuntu `libjemalloc.so.2`), `PerfCounterGroup`, median/`p50`/`p95`/`p99`/stddev summaries, `--table`, `--json` (`schema_version: 2`), `--explain`, `--output PATH`. |
+| `benchmarks/arenix_bench.cpp` | 912 | Reproducible Workloads **A–F** + multi-threaded **G** (`ThreadLocalRegion` vs `malloc`), optional `mimalloc`/`jemalloc` baselines (`LD_PRELOAD` for Ubuntu `libjemalloc.so.2`), grouped `PerfCounterGroup` (`IPC`, `cyc`, `L1d`, `LLC`, `br`, `dTLB`), median/`p50`/`p95`/`p99`/stddev summaries, `--table`, `--json` (`schema_version: 2`), `--explain`, `--output PATH`. |
 | `examples/basic_usage.cpp` | 57 | Minimal C++20 example: `Region`, `construct<Node>`, `checkpoint()`/`rollback()`, `RegionResource` + `std::pmr::vector`, snapshot publish, and `reset()`. |
 | `tests/region_test.cpp` | 708 | `19` self-contained test groups: original `14` + `external_sbo_buffer`, `try_extend_zeroed_and_array`, `region_allocator_and_scoped_region`, `mmap_hugepages_and_guard_pages`, and `movable_region_and_pool` (plus `>64`-block dynamic telemetry & expanded C11 ABI checks). |
 
@@ -348,12 +348,12 @@ arenix/
 | File | Lines | Contents |
 | :--- | ---: | :--- |
 | `studio/Cargo.toml` / `Cargo.lock` | 12 / 7 | Zero-dependency Rust manifest (`opt-level = 3`, `lto = true`, `strip = true`). |
-| `studio/src/main.rs` | 1,384 | Entrypoint, embedded `dist/` assets + `FAVICON_SVG` + `LOCK_HTML`, `AppState`, `fnv1a_etag`, `StatusCache` (`250 ms`), auth exchange, all HTTP routes, `/api/stream` multi-line SSE (max `8` clients), `/api/bench/run` (`tmpfs` cache + mutex), `/api/bench/export` (CSV/MD/LaTeX), `/api/session/start|stop`, `/api/cache/clear`, `/api/report`, and `5` unit/integration tests (covering 12 HTTP cases). |
-| `studio/src/http.rs` | 280 | Minimal HTTP/1.1 parser & writer: 5 s timeouts, `MAX_HEADERS=64`, `MAX_HEADER_LINE=8192`, `MAX_BODY_BYTES=65536`, graceful ignore of idle speculative sockets, `write_sse_headers()`, single-write coalesced response + security headers (`CSP`, `nosniff`, `DENY`, `no-referrer`, `Permissions-Policy`). |
-| `studio/src/json.rs` | 131 | Dependency-free JSON escaper and flat scalar/object-array extractors (`get_str`, `get_u64`, `get_f64`, `extract_objects`). |
+| `studio/src/main.rs` | 1,574 | Entrypoint, embedded `dist/` assets + `FAVICON_SVG` + `LOCK_HTML`, `SIGINT`/`SIGTERM` async-signal-safe shutdown handler, `MAX_WORKERS=32` thread cap, HTTP/1.1 Keep-Alive connection loop (`MAX_KEEPALIVE_REQS=32`), binary-tagged `bench_v2_<size>_<mtime>_...` `0600` atomic `tmpfs` cache, `StatusCache` (`250 ms`) shared across `/api/status` and `/api/stream` SSE, Workload G LaTeX export, all HTTP routes, and `7` unit/integration tests. |
+| `studio/src/http.rs` | 304 | Minimal HTTP/1.1 parser & writer: `read_request_buffered()`, `keep_alive` negotiation, 5 s timeouts, `MAX_HEADERS=64`, `MAX_HEADER_LINE=8192`, `MAX_BODY_BYTES=65536`, graceful ignore of idle speculative sockets, `write_sse_headers()`, single-write coalesced response (`write_response_conn`) + security headers (`CSP`, `nosniff`, `DENY`, `no-referrer`, `Permissions-Policy`). |
+| `studio/src/json.rs` | 207 | Dependency-free depth-aware JSON escaper and object-scoped extractors (`get_str`, `get_u64`, `get_f64`, `get_object`, `extract_objects`). |
 | `studio/src/security.rs` | 138 | `/dev/urandom` 256-bit token generator, constant-time `ct_eq`, loopback bind check, `Host`/`Origin`/`Sec-Fetch-Site` validators, cookie extractor, workload/policy/filename allowlists, `CSP_HEADER`. |
 | `studio/src/os_mem.rs` | 267 | Platform seam: Linux implementation reads `/proc/self/status` UID + `CapEff` (`CAP_PERFMON`/`CAP_SYS_ADMIN`), `/proc/<pid>`, `/proc/meminfo`, `/sys/fs/cgroup/memory.*`, `/proc/mounts`, and `perf_event_paranoid`; macOS and Windows compile cleanly as stubs. |
-| `studio/src/monitor.rs` | 462 | Private telemetry dir validation, `O_NOFOLLOW` snapshot loader (`<= 512 KiB`, owner UID match, `live_session.json` prioritized), Nagios-style `build_checks()` (`OK`/`WARNING`/`CRITICAL`/`UNKNOWN`), JSON serializer. |
+| `studio/src/monitor.rs` | 465 | Private telemetry dir validation, `O_NOFOLLOW` snapshot loader (`<= 512 KiB`, owner UID match, `live_session.json` prioritized, scoped `json::get_object` reads on `stats`/`metrics`), Nagios-style `build_checks()` (`OK`/`WARNING`/`CRITICAL`/`UNKNOWN`), JSON serializer. |
 | `studio/dist/{index.html,assets/app.css,assets/app.js}` | 14 / 1 / 196 | Built static frontend output embedded by Rust `include_str!`. |
 | `studio/frontend/package.json` / `package-lock.json` | 21 / 2,540 | React 19 + Vite 6 + Tailwind v4 + `lucide-react` dependencies. |
 | `studio/frontend/vite.config.js` | 24 | Emits deterministic `../dist/assets/app.js` and `app.css` with `assetsInlineLimit: 0`. |
@@ -409,19 +409,13 @@ Below are concrete, prioritized extensions discovered directly by inspecting `in
 10. **[DONE] C11 ABI parity + symbol visibility (`include/arenix/arenix_c.h`, `src/arenix_c.cpp`, Python/Rust bindings):** Added `ARENIX_API`, `arenix_reset_policy_t`, `arenix_block_snapshot_t`, `arenix_event_t`, `create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, and `snapshot_events`.
 11. **[DONE] Dynamic block snapshot export (`src/telemetry.cpp`):** Replaced fixed `std::array<BlockSnapshot, 64>` with dynamic `std::vector<BlockSnapshot>`, adding `perf_status`, `blocks_total`, and `blocks_truncated` (backward-compatible `schema_version: 1`).
 
-### P2 — Hardware Observability, Studio Hardening & Hygiene
+### P2 — Hardware Observability, Studio Hardening & Hygiene (**COMPLETED in Phase 3, `feat/phase-3-observability`**)
 
-12. **Grouped `perf_event_open` with IPC & dTLB misses (`src/perf.cpp`):**
-    - *Gap:* Currently opens 3 independent fds (3 `read()` calls, no multiplexing sync) and omits `cycles`, `instructions` (for **IPC**), and `dTLB-load-misses` (essential to quantify `ARENIX_ENABLE_HUGEPAGES`).
-    - *Upgrade:* Use a `PERF_FORMAT_GROUP` leader fd for atomic single-`read()` snapshots and add `cycles`, `instructions`, and `dTLB-load-misses`.
-13. **Studio backend hardening & cache correctness (`studio/src/main.rs`, `http.rs`, `json.rs`):**
-    - Include build-mode metadata (`minimal_stats`, `poison`, `hugepages`, `binary_mtime`) in `bench_v2_*` cache filenames so swapping `build/` vs `build-fast/` never serves stale mismatched results.
-    - Add the missing **Workload G LaTeX scaling table** to `export_benchmark()`.
-    - Share `status_cache` inside `handle_sse_stream()` so 8 concurrent tabs reuse one snapshot build per second.
-    - Add a clean `SIGINT`/`SIGTERM` flag, cap concurrent HTTP worker threads (e.g., `MAX_WORKERS = 32`), set explicit `0600` mode on `tmpfs` temp cache files, add HTTP/1.1 Keep-Alive in `http.rs` for polling fallback, and scope JSON lookups per object in `json.rs`.
-14. **CI & documentation polish (`.github/workflows/ci.yml`, `docs/`):**
-    - Add CI jobs for `ARENIX_DEBUG_POISON=ON` + ASan, `ARENIX_ENABLE_HUGEPAGES=ON`, `bindings/rust/` (`cargo run --example smoke`), and optional `libmimalloc-dev`/`libjemalloc-dev` benchmark smoke tests.
-    - Sync `docs/architecture.md`, `docs/security.md`, default `reps: '7'` in `App.jsx`, and recapture `dashboard-benchmarks-dark.png` showing the live `● SSE` badge. Clean up `.playwright-mcp/` logs if unneeded.
+> **Verified:** All 3 P2 items shipped with **zero compiler warnings** across GCC `build`/`build-fast`/`build-san`, Clang `build-clang`, `cargo test --locked` (`7/7`), `cargo build --release --locked`, live Studio verification (`SNAP_OK used=5333432 cap=8323072 blocks=7 ok=9`, `0600` binary-tagged tmpfs cache, `SIGTERM_RC=0`), and `docker build -t arenix:1.0.0 .`. Note: reboot reset `/proc/sys/kernel/perf_event_paranoid` to `4`, so live `IPC`/`dTLB` counts were verified to degrade cleanly to `restricted`; run `sudo sysctl kernel.perf_event_paranoid=2` to read live grouped counters. Recapturing `dashboard-benchmarks-dark.png` with the `● SSE` pill and installing `libmimalloc-dev` remain optional manual follow-ups.
+
+12. **[DONE] Grouped `perf_event_open` with IPC & dTLB misses (`include/arenix/perf.hpp`, `src/perf.cpp`, `benchmarks/arenix_bench.cpp`):** `PERF_FORMAT_GROUP | PERF_FORMAT_ID` leader fd for atomic single-`ioctl`/`read()` snapshots (`cycles`, `instructions`, `ipc()`, `L1d`, `LLC`, `branch`, `dTLB`), with standalone-fd fallback on hybrid P/E-core PMUs.
+13. **[DONE] Studio backend hardening & cache correctness (`studio/src/{main,http,json,monitor}.rs`):** Binary-tagged `bench_v2_<size>_<mtime>_...` `0600` atomic `tmpfs` cache, Workload G LaTeX scaling table export, shared `status_cache` inside `handle_sse_stream()`, async-signal-safe `SIGINT`/`SIGTERM` shutdown, `MAX_WORKERS=32` cap, buffered HTTP/1.1 Keep-Alive (`MAX_KEEPALIVE_REQS=32`), and depth-aware object-scoped `json.rs` (`get_object` wired into `monitor.rs` — caught and fixed nested `stats`/`metrics` lookup before final build!).
+14. **[DONE] CI & doc hygiene (`.github/workflows/ci.yml`, `studio/frontend/src/App.jsx`, docs):** Added `Release-Hugepages-Poison` and optional `libjemalloc-dev` `LD_PRELOAD` bench smoke in CI, updated default `reps: '7'` in `App.jsx`, and synced all docs + 6-page IEEE paper. *(Optional follow-up: recapture `dashboard-benchmarks-dark.png` for live `● SSE` pill and clean `.playwright-mcp/` logs if desired.)*
 
 ---
 

@@ -4,20 +4,78 @@ mod monitor;
 mod os_mem;
 mod security;
 
-use http::{parse_kv, read_request, write_response, write_sse_headers, Request, Response};
+use http::{
+    parse_kv, read_request_buffered, write_response, write_response_conn, write_sse_headers,
+    Request, Response,
+};
 use std::env;
-use std::io::Write;
+use std::io::{BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const STATUS_CACHE_TTL: Duration = Duration::from_millis(250);
 const TMPFS_CACHE_DIR: &str = "/tmp/arenix-cache";
 const MAX_SSE_CLIENTS: usize = 8;
+const MAX_WORKERS: usize = 32;
+const MAX_KEEPALIVE_REQS: usize = 32;
+
+static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_shutdown_signal(_sig: i32) {
+    SIGNAL_SHUTDOWN.store(true, Ordering::Relaxed);
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() {
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    // SAFETY: handle_shutdown_signal only executes a lock-free AtomicBool store.
+    unsafe {
+        let _ = signal(SIGINT, handle_shutdown_signal);
+        let _ = signal(SIGTERM, handle_shutdown_signal);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
+
+fn bench_cache_tag(bench_bin: &Path) -> String {
+    if let Ok(meta) = std::fs::metadata(bench_bin) {
+        let len = meta.len();
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        return format!("{:x}_{:x}", len, mtime);
+    }
+    "nobin".to_string()
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp_path)?;
+    f.write_all(bytes)?;
+    drop(f);
+    std::fs::rename(&tmp_path, path)
+}
 
 fn fnv1a_etag(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -84,6 +142,7 @@ struct AppState {
     telemetry_dir: PathBuf,
     cache_dir: PathBuf,
     bench_bin: PathBuf,
+    bench_tag: String,
     stat_bin: PathBuf,
     css_etag: String,
     js_etag: String,
@@ -98,11 +157,12 @@ struct AppState {
     tmpfs_hits: AtomicU64,
     tmpfs_misses: AtomicU64,
     sse_clients: AtomicUsize,
+    active_workers: AtomicUsize,
     shutdown: AtomicBool,
 }
 
-struct SseGuard<'a>(&'a AtomicUsize);
-impl<'a> Drop for SseGuard<'a> {
+struct CountGuard<'a>(&'a AtomicUsize);
+impl<'a> Drop for CountGuard<'a> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
@@ -479,38 +539,40 @@ fn build_status_json(state: &AppState) -> String {
     )
 }
 
+fn get_or_build_status(state: &AppState) -> (String, String, &'static str) {
+    let cached = state.status_cache.lock().ok().and_then(|g| {
+        g.as_ref().and_then(|entry| {
+            if entry.built_at.elapsed() < STATUS_CACHE_TTL {
+                Some((entry.etag.clone(), entry.body.clone()))
+            } else {
+                None
+            }
+        })
+    });
+    match cached {
+        Some((et, b)) => {
+            state.cache_hits.fetch_add(1, Ordering::Relaxed);
+            (et, b, "HIT")
+        }
+        None => {
+            state.cache_misses.fetch_add(1, Ordering::Relaxed);
+            let b = build_status_json(state);
+            let et = fnv1a_etag(b.as_bytes());
+            if let Ok(mut guard) = state.status_cache.lock() {
+                *guard = Some(CachedStatus {
+                    built_at: Instant::now(),
+                    etag: et.clone(),
+                    body: b.clone(),
+                });
+            }
+            (et, b, "MISS")
+        }
+    }
+}
+
 fn build_status_response(req: &Request, state: &AppState) -> Response {
     let start = Instant::now();
-    let (etag, body, cache_state) = {
-        let cached = state.status_cache.lock().ok().and_then(|g| {
-            g.as_ref().and_then(|entry| {
-                if entry.built_at.elapsed() < STATUS_CACHE_TTL {
-                    Some((entry.etag.clone(), entry.body.clone()))
-                } else {
-                    None
-                }
-            })
-        });
-        match cached {
-            Some((et, b)) => {
-                state.cache_hits.fetch_add(1, Ordering::Relaxed);
-                (et, b, "HIT")
-            }
-            None => {
-                state.cache_misses.fetch_add(1, Ordering::Relaxed);
-                let b = build_status_json(state);
-                let et = fnv1a_etag(b.as_bytes());
-                if let Ok(mut guard) = state.status_cache.lock() {
-                    *guard = Some(CachedStatus {
-                        built_at: Instant::now(),
-                        etag: et.clone(),
-                        body: b.clone(),
-                    });
-                }
-                (et, b, "MISS")
-            }
-        }
-    };
+    let (etag, body, cache_state) = get_or_build_status(state);
 
     let dur_ms = start.elapsed().as_secs_f64() * 1000.0;
     let mut extra = vec![
@@ -660,6 +722,23 @@ fn export_benchmark(req: &Request, state: &AppState) -> Response {
                 ));
             }
             s.push_str("\\bottomrule\n\\end{tabular}\n\\end{table}\n");
+            if !scaling.is_empty() {
+                s.push_str(
+                    "\n\\begin{table}[t]\n\\centering\n\\caption{Arenix Workload G Multi-Threaded Scaling (M allocs/s)}\n\
+                     \\begin{tabular}{rrrrr}\n\\toprule\nThreads & Arenix M/s & Arenix Eff. & malloc M/s & malloc Eff. \\\\\n\\midrule\n",
+                );
+                for p in &scaling {
+                    s.push_str(&format!(
+                        "{} & {:.1} & {:.1}\\% & {:.1} & {:.1}\\% \\\\\n",
+                        json::get_u64(p, "threads").unwrap_or(1),
+                        json::get_f64(p, "arenix_m_ops").unwrap_or(0.0),
+                        json::get_f64(p, "arenix_efficiency_pct").unwrap_or(0.0),
+                        json::get_f64(p, "malloc_m_ops").unwrap_or(0.0),
+                        json::get_f64(p, "malloc_efficiency_pct").unwrap_or(0.0),
+                    ));
+                }
+                s.push_str("\\bottomrule\n\\end{tabular}\n\\end{table}\n");
+            }
             (s, "application/x-tex; charset=utf-8", "arenix-benchmarks.tex")
         }
     };
@@ -697,7 +776,7 @@ fn handle_sse_stream(req: &Request, stream: &mut TcpStream, state: &AppState, ma
     }
 
     let prev = state.sse_clients.fetch_add(1, Ordering::Relaxed);
-    let _guard = SseGuard(&state.sse_clients);
+    let _guard = CountGuard(&state.sse_clients);
     if prev >= MAX_SSE_CLIENTS {
         let resp = Response::json(
             503,
@@ -717,11 +796,12 @@ fn handle_sse_stream(req: &Request, stream: &mut TcpStream, state: &AppState, ma
     let mut last_push = Instant::now() - Duration::from_secs(10);
     let mut last_keepalive = Instant::now();
     loop {
-        if state.shutdown.load(Ordering::Relaxed) {
+        if state.shutdown.load(Ordering::Relaxed) || SIGNAL_SHUTDOWN.load(Ordering::Relaxed) {
             break;
         }
         if last_push.elapsed() >= Duration::from_millis(1000) {
-            let body = build_status_json(state);
+            // Reuse shared 250 ms StatusCache so concurrent SSE tabs share one snapshot build.
+            let (_, body, _) = get_or_build_status(state);
             // Multi-line SSE framing: prefix every line with "data: " so pretty-printed
             // snapshot/benchmark JSON parses intact in browser EventSource clients.
             let mut frame = String::with_capacity(body.len() + 64);
@@ -789,7 +869,10 @@ fn run_benchmark(req: &Request, state: &AppState) -> Response {
     let cap = json::get_u64(&body, "capacity").unwrap_or(65_536).clamp(1_024, 67_108_864);
     let use_cache = !body.contains("\"force\":true") && !body.contains("\"force\": true");
 
-    let cache_name = format!("bench_v2_{}_{}_{}_{}_{}.json", policy, workload, iters, reps, cap);
+    let cache_name = format!(
+        "bench_v2_{}_{}_{}_{}_{}_{}.json",
+        state.bench_tag, policy, workload, iters, reps, cap
+    );
     let cache_path = state.cache_dir.join(&cache_name);
     if use_cache && security::is_safe_filename(&cache_name) {
         let start = Instant::now();
@@ -866,10 +949,7 @@ fn run_benchmark(req: &Request, state: &AppState) -> Response {
             }
             // Persist result in RAM-backed /tmp/arenix-cache atomically (0600).
             if security::is_safe_filename(&cache_name) && std::fs::create_dir_all(&state.cache_dir).is_ok() {
-                let tmp_path = state.cache_dir.join(format!("{}.tmp.{}", cache_name, std::process::id()));
-                if std::fs::write(&tmp_path, stdout.as_bytes()).is_ok() {
-                    let _ = std::fs::rename(&tmp_path, &cache_path);
-                }
+                let _ = write_private_atomic(&cache_path, stdout.as_bytes());
             }
             let mut resp = Response::json(200, "OK", stdout);
             resp.extra_headers.push(("X-Arenix-Cache".to_string(), "TMPFS-MISS".to_string()));
@@ -1073,17 +1153,22 @@ fn main() {
         }
     };
 
-    // Pre-warm latest_bench from the newest cached benchmark artifact in tmpfs if present.
+    let bench_tag = bench_cache_tag(&bench_bin);
+    // Pre-warm latest_bench only from matching binary-tag cached benchmark artifacts in tmpfs.
+    let tag_prefix = format!("bench_v2_{}_", bench_tag);
     let prewarmed_bench = std::fs::read_dir(&cache_dir).ok().and_then(|rd| {
         rd.flatten()
             .filter(|e| {
                 let n = e.file_name().to_string_lossy().into_owned();
-                n.starts_with("bench_") && n.ends_with(".json") && security::is_safe_filename(&n)
+                n.starts_with(&tag_prefix) && n.ends_with(".json") && security::is_safe_filename(&n)
             })
             .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
             .and_then(|e| std::fs::read_to_string(e.path()).ok())
             .filter(|s| s.starts_with('{'))
     });
+
+    install_signal_handlers();
+    let _ = listener.set_nonblocking(true);
 
     let state = Arc::new(AppState {
         token: token.clone(),
@@ -1091,6 +1176,7 @@ fn main() {
         telemetry_dir,
         cache_dir,
         bench_bin,
+        bench_tag,
         stat_bin,
         css_etag: fnv1a_etag(APP_CSS.as_bytes()),
         js_etag: fnv1a_etag(APP_JS.as_bytes()),
@@ -1105,6 +1191,7 @@ fn main() {
         tmpfs_hits: AtomicU64::new(0),
         tmpfs_misses: AtomicU64::new(0),
         sse_clients: AtomicUsize::new(0),
+        active_workers: AtomicUsize::new(0),
         shutdown: AtomicBool::new(false),
     });
 
@@ -1116,6 +1203,7 @@ fn main() {
             query: Default::default(),
             headers: Default::default(),
             body: b"{}".to_vec(),
+            keep_alive: false,
         };
         let _ = start_live_session(&fake_req, &state);
     }
@@ -1127,42 +1215,74 @@ fn main() {
     println!("Open locally: http://127.0.0.1:{}/?token={}", actual_port, token);
     println!("Press Ctrl+C to stop (supervised live session is stopped cleanly).");
 
-    for incoming in listener.incoming() {
-        if state.shutdown.load(Ordering::Relaxed) {
+    loop {
+        if state.shutdown.load(Ordering::Relaxed) || SIGNAL_SHUTDOWN.load(Ordering::Relaxed) {
             break;
         }
-        match incoming {
-            Ok(mut stream) => {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
                 // Disable Nagle's algorithm to eliminate delayed-ACK stalls on loopback polls.
                 let _ = stream.set_nodelay(true);
+                let _ = stream.set_nonblocking(false);
+                let prev = state.active_workers.fetch_add(1, Ordering::Relaxed);
+                if prev >= MAX_WORKERS {
+                    state.active_workers.fetch_sub(1, Ordering::Relaxed);
+                    let resp = Response::json(
+                        503,
+                        "Service Unavailable",
+                        "{\"error\":\"server busy (worker cap reached)\"}".to_string(),
+                    );
+                    write_response(&mut stream, &resp);
+                    continue;
+                }
                 let st = Arc::clone(&state);
                 thread::spawn(move || {
-                    match read_request(&mut stream) {
-                        Ok(Some(req)) => {
-                            if req.method == "GET" && req.path == "/api/stream" {
-                                handle_sse_stream(&req, &mut stream, &st, None);
-                            } else {
-                                let resp = handle_request(&req, &st);
-                                write_response(&mut stream, &resp);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(_) => {
-                            let resp = Response::json(
-                                400,
-                                "Bad Request",
-                                "{\"error\":\"malformed or oversized request\"}".to_string(),
-                            );
-                            write_response(&mut stream, &resp);
-                        }
-                    }
+                    let _wg = CountGuard(&st.active_workers);
+                    handle_connection(&mut stream, &st);
                 });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
             }
             Err(_) => thread::sleep(Duration::from_millis(20)),
         }
     }
 
+    state.shutdown.store(true, Ordering::Relaxed);
     state.stop_live_child();
+}
+
+fn handle_connection(stream: &mut TcpStream, state: &AppState) {
+    let mut reader = BufReader::new(stream);
+    for idx in 0..MAX_KEEPALIVE_REQS {
+        match read_request_buffered(&mut reader) {
+            Ok(Some(req)) => {
+                if req.method == "GET" && req.path == "/api/stream" {
+                    handle_sse_stream(&req, reader.get_mut(), state, None);
+                    break;
+                }
+                let keep = req.keep_alive
+                    && idx + 1 < MAX_KEEPALIVE_REQS
+                    && !state.shutdown.load(Ordering::Relaxed)
+                    && !SIGNAL_SHUTDOWN.load(Ordering::Relaxed);
+                let resp = handle_request(&req, state);
+                write_response_conn(reader.get_mut(), &resp, keep);
+                if !keep {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                let resp = Response::json(
+                    400,
+                    "Bad Request",
+                    "{\"error\":\"malformed or oversized request\"}".to_string(),
+                );
+                write_response_conn(reader.get_mut(), &resp, false);
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1234,6 +1354,7 @@ mod tests {
             telemetry_dir: PathBuf::from(format!("/tmp/arenix-test-{}", monitor::now_ms())),
             cache_dir: PathBuf::from(format!("/tmp/arenix-test-cache-{}", monitor::now_ms())),
             bench_bin: PathBuf::from("/nonexistent"),
+            bench_tag: "testtag".to_string(),
             stat_bin: PathBuf::from("/nonexistent"),
             css_etag: fnv1a_etag(APP_CSS.as_bytes()),
             js_etag: fnv1a_etag(APP_JS.as_bytes()),
@@ -1248,6 +1369,7 @@ mod tests {
             tmpfs_hits: AtomicU64::new(0),
             tmpfs_misses: AtomicU64::new(0),
             sse_clients: AtomicUsize::new(0),
+            active_workers: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
         });
 
@@ -1255,7 +1377,7 @@ mod tests {
         let handle = thread::spawn(move || {
             for _ in 0..12 {
                 if let Ok((mut s, _)) = listener.accept() {
-                    if let Ok(Some(req)) = read_request(&mut s) {
+                    if let Ok(Some(req)) = http::read_request(&mut s) {
                         if req.method == "GET" && req.path == "/api/stream" {
                             handle_sse_stream(&req, &mut s, &st, Some(1));
                         } else {
@@ -1380,5 +1502,73 @@ mod tests {
 
         handle.join().unwrap();
         let _ = std::fs::remove_dir_all(&state.telemetry_dir);
+    }
+
+    #[test]
+    fn json_scoped_lookup_ignores_nested_keys() {
+        let sample = r#"{"nested":{"id":"wrong","name":"inner"},"stats":{"used_bytes":1234,"active_blocks":3},"id":"outer","label":"has \"id\":\"fake\""}"#;
+        assert_eq!(json::get_str(sample, "id").as_deref(), Some("outer"));
+        assert_eq!(json::get_str(sample, "name"), None);
+        assert_eq!(json::get_u64(sample, "used_bytes"), None);
+        let stats = json::get_object(sample, "stats").expect("stats object");
+        assert_eq!(json::get_u64(stats, "used_bytes"), Some(1234));
+        assert_eq!(json::get_u64(stats, "active_blocks"), Some(3));
+    }
+
+    #[test]
+    fn latex_export_includes_workload_g_and_keepalive_works() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
+        let port = listener.local_addr().unwrap().port();
+        let addr = listener.local_addr().unwrap();
+        let token = security::generate_token().expect("token");
+        let state = Arc::new(AppState {
+            token: token.clone(),
+            port,
+            telemetry_dir: PathBuf::from(format!("/tmp/arenix-ka-{}", monitor::now_ms())),
+            cache_dir: PathBuf::from(format!("/tmp/arenix-ka-cache-{}", monitor::now_ms())),
+            bench_bin: PathBuf::from("/nonexistent"),
+            bench_tag: "testka".to_string(),
+            stat_bin: PathBuf::from("/nonexistent"),
+            css_etag: fnv1a_etag(APP_CSS.as_bytes()),
+            js_etag: fnv1a_etag(APP_JS.as_bytes()),
+            favicon_etag: fnv1a_etag(FAVICON_SVG.as_bytes()),
+            bench_running: Mutex::new(false),
+            latest_bench: Mutex::new(Some(
+                r#"{"workloads":[{"id":"a","name":"Allocation Heavy","arenix_median_ns":0.97,"arenix_p95_ns":1.05,"pmr_median_ns":3.59,"malloc_median_ns":26.04,"speedup_vs_pmr":3.70}],"scaling":[{"threads":4,"arenix_m_ops":1560.9,"arenix_efficiency_pct":89.0,"malloc_m_ops":54.8,"malloc_efficiency_pct":94.1}]}"#.to_string(),
+            )),
+            live_child: Mutex::new(None),
+            status_cache: Mutex::new(None),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
+            not_modified_304: AtomicU64::new(0),
+            tmpfs_hits: AtomicU64::new(0),
+            tmpfs_misses: AtomicU64::new(0),
+            sse_clients: AtomicUsize::new(0),
+            active_workers: AtomicUsize::new(0),
+            shutdown: AtomicBool::new(false),
+        });
+        let st = Arc::clone(&state);
+        let handle = thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                handle_connection(&mut s, &st);
+            }
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let req1 = format!(
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Arenix-Token: {}\r\nConnection: keep-alive\r\n\r\n",
+            port, token
+        );
+        let req2 = format!(
+            "POST /api/bench/export HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Arenix-Token: {}\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{{\"format\":\"latex\"}}",
+            port, token
+        );
+        client.write_all(req1.as_bytes()).unwrap();
+        client.write_all(req2.as_bytes()).unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        handle.join().unwrap();
+        assert!(resp.contains("Connection: keep-alive"), "expected keep-alive on first response");
+        assert!(resp.contains("Workload G Multi-Threaded Scaling"), "expected Workload G LaTeX table");
+        assert!(resp.contains("1560.9 & 89.0\\%"), "expected scaling row in LaTeX export");
     }
 }

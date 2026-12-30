@@ -122,6 +122,13 @@ Measured after the fix (`50,000` iters, `11` reps, GCC `13.3.0` Release, `perf_e
 - **Note on `std::pmr` under `LD_PRELOAD=libjemalloc.so.2`:** `std::pmr::monotonic_buffer_resource` improves sharply (`13.92 → 5.07 ns` on A) because its upstream `new`/`delete` now hits `jemalloc`, yet Arenix `ARENIX_MINIMAL_STATS=ON` still achieves a **6/6 sweep** against both `jemalloc 5.3.0` and `jemalloc`-backed `std::pmr`.
 - **Verdict:** **PASS (Keep Phase 2)** — zero regression on A–G, Workload E dramatically improved (`5.0x → 7.2x` vs `malloc`, `1.3x → 1.9x` vs `std::pmr` under `MinimalStats`), `8/8` CMake build modes pass `11/11` CTest (`19` test groups).
 
+### H. Phase 3 (P2) — Grouped `perf_event_open` & Studio Hardening Check (`feat/phase-3-observability`)
+Added `PERF_FORMAT_GROUP | PERF_FORMAT_ID` (`cycles`, `instructions`, `ipc()`, `L1d`, `LLC`, `branch`, `dTLB` with hybrid PMU fallback) and hardened `arenix-studio` (`MAX_WORKERS=32`, Keep-Alive, `SIGINT`/`SIGTERM`, `0600` binary-tagged `tmpfs` cache, Workload G LaTeX export, shared SSE `StatusCache`, object-scoped `json.rs`). `Region` hot path untouched; verified zero regression (`50,000` iters, `7` reps, GCC `13.3.0` Release; host reboot reset `perf_event_paranoid=4`, verifying graceful `restricted` fallback):
+
+- **Default (glibc):** A `3.89` (`15.6x/2.1x`), B `3.64` (`6.3x/1.0x`), C `4.75` (`13.6x/3.5x`), D `4.26` (`5.8x/1.0x`), E `6.79` (`3.0x/0.8x`), F `6.04` (`11.6x/3.2x`); G `1T 213.7, 2T 479.7, 4T 757.3, 8T 1,113.1 M/s` (`14.4x–18.2x` vs `malloc`).
+- **`ARENIX_MINIMAL_STATS=ON` (glibc, 6/6 sweep):** A `2.30` (`28.6x/3.9x`), B `1.63` (`17.3x/2.6x`), C `3.61` (`18.0x/4.2x`), D `1.06` (`17.2x/2.7x`), E `2.51` (`6.9x/1.9x`), F `3.98` (`16.2x/4.1x`); G `1T 411.4, 2T 817.9, 4T 1,559.1 (33.8x!), 8T 1,718.0 M/s`.
+- **`ARENIX_MINIMAL_STATS=ON` (`LD_PRELOAD` `jemalloc 5.3.0`, 6/6 sweep):** A `2.83` (`11.5x/1.6x`), B `1.40` (`18.5x/1.8x`), C `4.12` (`7.7x/1.3x`), D `1.39` (`18.4x/1.9x`), E `3.60` (`5.3x/1.6x`), F `3.99` (`8.4x/1.3x`); G `1T 333.5, 2T 522.8, 4T 1,120.5, 8T 1,395.3 M/s`.
+
 ## 4. Honest Caveats for Paper Reporting
 - Hardware CPU cache-miss counters (`perf_event_open`) are **unlocked** (`perf_event_paranoid=2`) in Section 3.G (`0` L1d/LLC/branch misses on steady-state B/D/E; `39–46` L1d misses on growing WL-F); earlier Sections 3.A–3.F ran when `perf_event_paranoid` was `4`.
 - `mimalloc` remains absent on the test host and is honestly skipped (never fabricated). `jemalloc 5.3.0` is measured via `LD_PRELOAD`.

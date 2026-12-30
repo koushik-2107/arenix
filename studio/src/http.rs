@@ -14,6 +14,7 @@ pub struct Request {
     pub query: HashMap<String, String>,
     pub headers: HashMap<String, String>,
     pub body: Vec<u8>,
+    pub keep_alive: bool,
 }
 
 impl Request {
@@ -115,11 +116,16 @@ pub fn parse_kv(raw: &str) -> HashMap<String, String> {
     map
 }
 
+#[cfg(test)]
 pub fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
     let mut reader = BufReader::new(stream);
+    read_request_buffered(&mut reader)
+}
+
+pub fn read_request_buffered(reader: &mut BufReader<&mut TcpStream>) -> Result<Option<Request>, String> {
+    let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = reader.get_ref().set_write_timeout(Some(Duration::from_secs(5)));
+
     let mut request_line = String::new();
     let n = match reader
         .by_ref()
@@ -200,12 +206,20 @@ pub fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, String> {
             .map_err(|e| format!("body read error: {}", e))?;
     }
 
+    let version = parts[2];
+    let keep_alive = match headers.get("connection").map(|s| s.to_ascii_lowercase()) {
+        Some(ref c) if c.split(',').any(|t| t.trim() == "close") => false,
+        Some(ref c) if c.split(',').any(|t| t.trim() == "keep-alive") => true,
+        _ => version == "HTTP/1.1",
+    };
+
     Ok(Some(Request {
         method,
         path,
         query,
         headers,
         body,
+        keep_alive,
     }))
 }
 
@@ -228,6 +242,10 @@ pub fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 pub fn write_response(stream: &mut TcpStream, resp: &Response) {
+    write_response_conn(stream, resp, false);
+}
+
+pub fn write_response_conn(stream: &mut TcpStream, resp: &Response, keep_alive: bool) {
     let has_custom_cc = resp
         .extra_headers
         .iter()
@@ -237,6 +255,11 @@ pub fn write_response(stream: &mut TcpStream, resp: &Response) {
     } else {
         "Cache-Control: no-store\r\n"
     };
+    let conn_line = if keep_alive {
+        "Connection: keep-alive\r\nKeep-Alive: timeout=5, max=32\r\n"
+    } else {
+        "Connection: close\r\n"
+    };
 
     let mut head = String::with_capacity(384 + resp.extra_headers.len() * 48);
     use std::fmt::Write as _;
@@ -245,7 +268,7 @@ pub fn write_response(stream: &mut TcpStream, resp: &Response) {
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
-         Connection: close\r\n\
+         {}\
          {}\
          X-Content-Type-Options: nosniff\r\n\
          X-Frame-Options: DENY\r\n\
@@ -256,6 +279,7 @@ pub fn write_response(stream: &mut TcpStream, resp: &Response) {
         resp.reason,
         resp.content_type,
         resp.body.len(),
+        conn_line,
         cc_line,
         CSP_HEADER
     );

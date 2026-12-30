@@ -96,7 +96,7 @@ export default function App() {
   const [wlPick, setWlPick] = useState('all');
   const [policy, setPolicy] = useState('geometric2x');
   const [iters, setIters] = useState('50000');
-  const [reps, setReps] = useState('5');
+  const [reps, setReps] = useState('7');
   const [useBenchCache, setUseBenchCache] = useState(true);
   const [benchBusy, setBenchBusy] = useState(false);
   const [lastBenchCache, setLastBenchCache] = useState(null);

@@ -33,7 +33,7 @@ Arenix enforces strict separation (`requirements.md` NFR-06): `arenix_core` has 
 | `include/arenix/thread_local.hpp` | `AlignedRegionSlot`, `thread_local_region()`, `ThreadLocalRegion`, `RegionPool` (`Lease`, `acquire_scoped()`) | `alignas(64)` lock-free per-thread arenas & bounded cross-thread pool |
 | `include/arenix/pmr.hpp` | `RegionResource` | Drop-in `std::pmr::memory_resource` adapter for STL containers |
 | `include/arenix/arenix_c.h` | `ARENIX_API`, `arenix_region_create`, `create_ex`, `alloc`, `alloc_zeroed`, `try_extend`, `reset`, `checkpoint`, `rollback`, `stats`, `snapshot_blocks`, `snapshot_events`, `destroy` | Portable C11 opaque-handle FFI ABI with explicit visibility |
-| `include/arenix/perf.hpp` | `PerfMetrics`, `PerfCounterGroup`, `detect_perf_status()` | Optional Linux `perf_event_open` L1d/LLC/branch miss counter reader |
+| `include/arenix/perf.hpp` | `PerfMetrics` (`cycles`, `instructions`, `ipc()`, `l1d`/`llc`/`branch`/`dtlb_load_misses`), `PerfCounterGroup`, `detect_perf_status()` | Grouped `PERF_FORMAT_GROUP` Linux `perf_event_open` reader (with hybrid PMU standalone fallback) |
 | `include/arenix/telemetry.hpp` | `TelemetryMeta`, `default_telemetry_dir()`, `write_telemetry_snapshot()` | Private (`0700`/`0600`) atomic snapshot export |
 
 ## 4. Architecture Decision Records (ADRs)
@@ -46,6 +46,7 @@ Arenix enforces strict separation (`requirements.md` NFR-06): `arenix_core` has 
 7. **ADR-07: Standard CMake Package Export, `build_config.hpp` & C11 ABI** — Exposes `arenix::arenix_core`, generated `arenix/build_config.hpp`, `arenixConfig.cmake`, `arenix.pc`, and opaque `extern "C"` handles so downstream C++20, C11, Python `ctypes`, and Rust FFI projects stay flag-consistent.
 8. **ADR-08: Cold `inline_head_` for Zero-Heap SBO & Opt-In `ScopedRegion` / `mmap` Modes** — Keeping the external-buffer `Block` header at the cold end of `Region`, destructor tracking in opt-in `ScopedRegion`, and `mmap` THP/guard pages behind compile-time flags preserves zero overhead on `Region::allocate()` while enabling zero-heap scratch buffers, safe non-trivial unwinding, `2 MiB`-aligned THP, and hardware `SIGSEGV` overflow traps.
 9. **ADR-09: Intrusive Slabs, Segregated Oversized Lists & Cache-Line-0 `region_id_`** — Packing `Block` headers inline (trailing page on THP slabs), keeping oversized slabs off the regular `head_` chain (`oversized_head_`/`oversized_free_`), switching `Checkpoint::owner` to `uint64_t region_id_` inside cache-line 0, and inlining `sync_current()`/`set_current()` halves slab heap calls, makes `Region` movable, and boosts `MinimalStats` Workload E to `7.2x` vs `malloc` (`1.9x` vs `std::pmr`, `5.2x` vs `jemalloc`).
+10. **ADR-10: Grouped `perf_event_open` & Hardened Keep-Alive Studio** — `PERF_FORMAT_GROUP | PERF_FORMAT_ID` adds atomic `cycles`, `instructions`/IPC, and `dTLB-load-misses` (with hybrid P/E-core fallback). `arenix-studio` enforces `MAX_WORKERS=32`, HTTP/1.1 Keep-Alive (`32` reqs), async-signal-safe `SIGINT`/`SIGTERM` teardown, `0600` binary-tagged `tmpfs` caches, shared `StatusCache` for SSE tabs, Workload G LaTeX export, and depth-aware `json::get_object` parsing.
 
 ## 5. Known Limitations
 - `Region` itself is single-threaded; use `ThreadLocalRegion` for multi-threaded apps.

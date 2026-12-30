@@ -17,15 +17,52 @@ pub fn escape(input: &str) -> String {
 }
 
 fn find_key_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let needle = format!("\"{}\"", key);
-    let mut search = json;
-    while let Some(idx) = search.find(&needle) {
-        let after = &search[idx + needle.len()..];
-        let trimmed = after.trim_start();
-        if let Some(rest) = trimmed.strip_prefix(':') {
-            return Some(rest.trim_start());
+    let bytes = json.as_bytes();
+    let needle = key.as_bytes();
+    let target_depth = if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        1usize
+    } else {
+        0usize
+    };
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
         }
-        search = &search[idx + needle.len()..];
+        match b {
+            b'"' => {
+                if depth == target_depth {
+                    let start = i + 1;
+                    let end = start + needle.len();
+                    if end < bytes.len() && &bytes[start..end] == needle && bytes[end] == b'"' {
+                        let rest = json[end + 1..].trim_start();
+                        if let Some(val) = rest.strip_prefix(':') {
+                            return Some(val.trim_start());
+                        }
+                    }
+                }
+                in_str = true;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -76,6 +113,45 @@ pub fn get_f64(json: &str, key: &str) -> Option<f64> {
         return None;
     }
     rest[..end].parse::<f64>().ok()
+}
+
+/// Extracts a top-level nested JSON object slice `{ ... }` for a named field.
+pub fn get_object<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let rest = find_key_value_start(json, key)?;
+    let bytes = rest.as_bytes();
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(&rest[..=i]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Extracts top-level JSON object slices `{ ... }` inside a named JSON array field.

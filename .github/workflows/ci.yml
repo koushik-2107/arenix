@@ -39,6 +39,11 @@ jobs:
             minimal_stats: "OFF"
             extra_flags: "-DARENIX_ENABLE_HUGEPAGES=ON"
           - compiler: g++
+            mode: Release-Hugepages-Poison
+            sanitizers: "OFF"
+            minimal_stats: "OFF"
+            extra_flags: "-DARENIX_ENABLE_HUGEPAGES=ON -DARENIX_DEBUG_POISON=ON"
+          - compiler: g++
             mode: Release-GuardPages
             sanitizers: "OFF"
             minimal_stats: "OFF"
@@ -67,6 +72,11 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: Optional jemalloc LD_PRELOAD bench smoke
+        if: matrix.compiler == 'g++' && matrix.mode == 'Release-MinimalStats'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc-dev pkg-config
+          LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 ./build/arenix-bench --workload a --iters 10000 --reps 3 --table
 
   package-consumer:
     name: CMake Install & find_package Consumer

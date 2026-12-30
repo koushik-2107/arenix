@@ -698,9 +698,13 @@ std::string build_json(const std::vector<WorkloadResult>& results,
             << "      \"growth_events\": " << r.stats.growth_events << ",\n"
             << "      \"peak_bytes\": " << r.stats.peak_bytes << ",\n"
             << "      \"total_capacity\": " << r.stats.total_capacity << ",\n"
+            << "      \"perf_cycles\": " << r.perf.cycles << ",\n"
+            << "      \"perf_instructions\": " << r.perf.instructions << ",\n"
+            << "      \"perf_ipc\": " << r.perf.ipc() << ",\n"
             << "      \"perf_l1d_misses\": " << r.perf.l1d_misses << ",\n"
             << "      \"perf_llc_misses\": " << r.perf.llc_misses << ",\n"
             << "      \"perf_branch_misses\": " << r.perf.branch_misses << ",\n"
+            << "      \"perf_dtlb_load_misses\": " << r.perf.dtlb_load_misses << ",\n"
             << "      \"winner\": \"" << r.winner << "\"\n"
             << "    }" << (i + 1 < results.size() ? "," : "") << "\n";
     }
@@ -782,9 +786,12 @@ void print_table(const std::vector<WorkloadResult>& results,
                 std::cout << " mimalloc=" << std::setprecision(2) << r.mimalloc_median_ns << " ns";
             }
             if (has_perf) {
-                std::cout << " | L1d_miss=" << r.perf.l1d_misses
+                std::cout << " | IPC=" << std::setprecision(2) << r.perf.ipc()
+                          << " cyc=" << r.perf.cycles
+                          << " L1d_miss=" << r.perf.l1d_misses
                           << " LLC_miss=" << r.perf.llc_misses
-                          << " br_miss=" << r.perf.branch_misses;
+                          << " br_miss=" << r.perf.branch_misses
+                          << " dTLB_miss=" << r.perf.dtlb_load_misses;
             }
             std::cout << "\n";
         }
