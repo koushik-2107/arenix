@@ -5,7 +5,7 @@
 #include <limits>
 #include <new>
 
-#if defined(__linux__) && defined(ARENIX_ENABLE_HUGEPAGES)
+#if defined(__linux__) && (defined(ARENIX_ENABLE_HUGEPAGES) || defined(ARENIX_DEBUG_GUARD_PAGES))
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -27,9 +27,16 @@ bool checked_align_up(std::size_t value, std::size_t alignment, std::size_t* out
 }
 
 void free_block(Block* b) noexcept {
-    if (!b) {
+    if (!b || b->is_external) {
         return;
     }
+#if defined(__linux__) && (defined(ARENIX_ENABLE_HUGEPAGES) || defined(ARENIX_DEBUG_GUARD_PAGES))
+    if (b->is_mmap && b->mmap_base && b->mmap_len > 0) {
+        (void)::munmap(b->mmap_base, b->mmap_len);
+        delete b;
+        return;
+    }
+#endif
     if (b->data) {
         ::operator delete(b->data, std::align_val_t{Region::kCacheLine});
     }
@@ -103,6 +110,43 @@ Region::Region(std::size_t initial_capacity,
     }
 }
 
+Region::Region(void* external_buffer,
+               std::size_t buffer_bytes,
+               GrowthPolicy policy,
+               std::size_t max_block_size,
+               ResetPolicy reset_policy) noexcept
+    : policy_(policy),
+      reset_policy_(reset_policy),
+      initial_capacity_(buffer_bytes),
+      max_block_size_(std::max(buffer_bytes, max_block_size)) {
+    stats_.initial_capacity = initial_capacity_;
+    if (!external_buffer || buffer_bytes == 0) {
+        return;
+    }
+    const std::uintptr_t raw = reinterpret_cast<std::uintptr_t>(external_buffer);
+    std::size_t aligned = 0;
+    if (!checked_align_up(static_cast<std::size_t>(raw), alignof(std::max_align_t), &aligned)) {
+        return;
+    }
+    const std::size_t skip = aligned - static_cast<std::size_t>(raw);
+    if (skip >= buffer_bytes) {
+        return;
+    }
+    const std::size_t usable = buffer_bytes - skip;
+    auto* data_ptr = reinterpret_cast<std::uint8_t*>(aligned);
+#ifdef ARENIX_DEBUG_POISON
+    std::memset(data_ptr, 0xAA, usable);
+#endif
+    inline_head_ = Block{data_ptr, usable, 0, 0, false, true, false, nullptr, 0, nullptr};
+    head_ = &inline_head_;
+    set_current(head_);
+    last_regular_capacity_ = head_->capacity;
+    stats_.total_capacity = head_->capacity;
+    stats_.remaining_bytes = head_->capacity;
+    stats_.active_blocks = 1;
+    record_event(EventKind::Init, head_->capacity);
+}
+
 void Region::sync_current() noexcept {
     if (!current_) {
         return;
@@ -163,43 +207,178 @@ Block* Region::allocate_block(std::size_t min_capacity, bool is_oversized) noexc
     if (!checked_align_up(min_capacity, kCacheLine, &aligned_cap)) {
         return nullptr;
     }
-    auto* mem = static_cast<std::uint8_t*>(
-        ::operator new(aligned_cap, std::align_val_t{kCacheLine}, std::nothrow));
-    if (!mem) {
-        return nullptr;
-    }
 
-#if defined(__linux__) && defined(ARENIX_ENABLE_HUGEPAGES)
-    constexpr std::size_t kHugepageThreshold = 2ULL * 1024ULL * 1024ULL;
-    if (aligned_cap >= kHugepageThreshold) {
+    std::uint8_t* mem = nullptr;
+    bool is_mmap = false;
+    void* mmap_base = nullptr;
+    std::size_t mmap_len = 0;
+
+#if defined(__linux__) && defined(ARENIX_DEBUG_GUARD_PAGES)
+    {
         const long ps = ::sysconf(_SC_PAGESIZE);
         if (ps > 0) {
             const auto page_size = static_cast<std::size_t>(ps);
-            const std::uintptr_t raw = reinterpret_cast<std::uintptr_t>(mem);
-            const std::uintptr_t rem = raw % page_size;
-            const std::uintptr_t aligned_start = rem == 0 ? raw : (raw + (page_size - rem));
-            const std::size_t skip = static_cast<std::size_t>(aligned_start - raw);
-            if (aligned_cap > skip) {
-                const std::size_t hint_len = ((aligned_cap - skip) / page_size) * page_size;
-                if (hint_len >= page_size) {
-                    // Best-effort THP hint; silently ignore unsupported kernels/cgroups.
-                    (void)::madvise(reinterpret_cast<void*>(aligned_start), hint_len, MADV_HUGEPAGE);
+            std::size_t data_pages = 0;
+            if (checked_align_up(aligned_cap, page_size, &data_pages) &&
+                data_pages <= std::numeric_limits<std::size_t>::max() - page_size) {
+                const std::size_t total_map = data_pages + page_size;
+                void* mapped = ::mmap(nullptr, total_map, PROT_READ | PROT_WRITE,
+                                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (mapped != MAP_FAILED) {
+                    auto* base = static_cast<std::uint8_t*>(mapped);
+                    if (::mprotect(base + data_pages, page_size, PROT_NONE) == 0) {
+                        // Right-align slab to the guard page so a 1-byte overflow triggers SIGSEGV.
+                        mem = base + (data_pages - aligned_cap);
+                        is_mmap = true;
+                        mmap_base = mapped;
+                        mmap_len = total_map;
+                    } else {
+                        (void)::munmap(mapped, total_map);
+                    }
+                }
+            }
+        }
+    }
+#elif defined(__linux__) && defined(ARENIX_ENABLE_HUGEPAGES)
+    constexpr std::size_t kHugepageSize = 2ULL * 1024ULL * 1024ULL;
+    if (aligned_cap >= kHugepageSize) {
+        const long ps = ::sysconf(_SC_PAGESIZE);
+        if (ps > 0) {
+            const auto page_size = static_cast<std::size_t>(ps);
+            std::size_t map_cap = 0;
+            if (checked_align_up(aligned_cap, page_size, &map_cap) &&
+                map_cap <= std::numeric_limits<std::size_t>::max() - kHugepageSize) {
+                const std::size_t over_len = map_cap + kHugepageSize;
+                void* raw_map = ::mmap(nullptr, over_len, PROT_READ | PROT_WRITE,
+                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (raw_map != MAP_FAILED) {
+                    const std::uintptr_t raw = reinterpret_cast<std::uintptr_t>(raw_map);
+                    std::size_t aligned_addr = 0;
+                    if (checked_align_up(static_cast<std::size_t>(raw), kHugepageSize, &aligned_addr)) {
+                        const std::size_t lead = aligned_addr - static_cast<std::size_t>(raw);
+                        if (lead > 0) {
+                            (void)::munmap(raw_map, lead);
+                        }
+                        const std::size_t trail = over_len - lead - map_cap;
+                        if (trail > 0) {
+                            (void)::munmap(reinterpret_cast<void*>(aligned_addr + map_cap), trail);
+                        }
+                        mem = reinterpret_cast<std::uint8_t*>(aligned_addr);
+                        // Guaranteed 2 MiB-aligned span for Linux transparent hugepage promotion.
+                        (void)::madvise(mem, map_cap, MADV_HUGEPAGE);
+                        aligned_cap = map_cap;
+                        is_mmap = true;
+                        mmap_base = mem;
+                        mmap_len = map_cap;
+                    } else {
+                        (void)::munmap(raw_map, over_len);
+                    }
                 }
             }
         }
     }
 #endif
 
+    if (!mem) {
+        mem = static_cast<std::uint8_t*>(
+            ::operator new(aligned_cap, std::align_val_t{kCacheLine}, std::nothrow));
+        if (!mem) {
+            return nullptr;
+        }
+    }
+
 #ifdef ARENIX_DEBUG_POISON
     std::memset(mem, 0xAA, aligned_cap);
 #endif
 
-    auto* b = new (std::nothrow) Block{mem, aligned_cap, 0, 0, is_oversized, nullptr};
+    auto* b = new (std::nothrow)
+        Block{mem, aligned_cap, 0, 0, is_oversized, false, is_mmap, mmap_base, mmap_len, nullptr};
     if (!b) {
-        ::operator delete(mem, std::align_val_t{kCacheLine});
+        if (is_mmap && mmap_base && mmap_len > 0) {
+#if defined(__linux__) && (defined(ARENIX_ENABLE_HUGEPAGES) || defined(ARENIX_DEBUG_GUARD_PAGES))
+            (void)::munmap(mmap_base, mmap_len);
+#endif
+        } else {
+            ::operator delete(mem, std::align_val_t{kCacheLine});
+        }
         return nullptr;
     }
     return b;
+}
+
+void* Region::allocate_zeroed(std::size_t size, std::size_t alignment) noexcept {
+    void* ptr = allocate(size, alignment);
+    if (ptr) {
+        std::memset(ptr, 0, size);
+    }
+    return ptr;
+}
+
+bool Region::try_extend(void* ptr, std::size_t old_size, std::size_t new_size) noexcept {
+    if (!ptr || !current_ || new_size < old_size) {
+        return false;
+    }
+    if (new_size == old_size) {
+        return true;
+    }
+    if (old_size == 0) {
+        return false;
+    }
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(ptr);
+    const auto data_addr = reinterpret_cast<std::uintptr_t>(current_->data);
+    const auto cur_addr = reinterpret_cast<std::uintptr_t>(cur_);
+    const auto end_addr = reinterpret_cast<std::uintptr_t>(end_);
+    if (p_addr < data_addr || p_addr > cur_addr) {
+        return false;
+    }
+    if (old_size != static_cast<std::size_t>(cur_addr - p_addr)) {
+        return false;
+    }
+    const std::size_t delta = new_size - old_size;
+    if (delta > static_cast<std::size_t>(end_addr - cur_addr)) {
+        return false;
+    }
+    cur_ += delta;
+#ifndef ARENIX_MINIMAL_STATS
+    stats_.used_bytes += delta;
+    if (stats_.used_bytes > stats_.peak_bytes) {
+        stats_.peak_bytes = stats_.used_bytes;
+    }
+    stats_.remaining_bytes =
+        stats_.total_capacity >= stats_.used_bytes ? (stats_.total_capacity - stats_.used_bytes) : 0;
+#endif
+    return true;
+}
+
+std::size_t Region::release_unused_pages() noexcept {
+    sync_current();
+    std::size_t advised = 0;
+#if defined(__linux__) && (defined(ARENIX_ENABLE_HUGEPAGES) || defined(ARENIX_DEBUG_GUARD_PAGES))
+    const long ps = ::sysconf(_SC_PAGESIZE);
+    if (ps <= 0) {
+        return 0;
+    }
+    const auto page_size = static_cast<std::size_t>(ps);
+    for (Block* b = head_; b != nullptr; b = b->next) {
+        if (!b->is_mmap || !b->data || b->offset >= b->capacity) {
+            continue;
+        }
+        const std::uintptr_t start_raw = reinterpret_cast<std::uintptr_t>(b->data) + b->offset;
+        const std::uintptr_t end_raw = reinterpret_cast<std::uintptr_t>(b->data) + b->capacity;
+        std::size_t page_start = 0;
+        if (!checked_align_up(static_cast<std::size_t>(start_raw), page_size, &page_start)) {
+            continue;
+        }
+        const std::size_t page_end = (static_cast<std::size_t>(end_raw) / page_size) * page_size;
+        if (page_end > page_start) {
+            const std::size_t len = page_end - page_start;
+            if (::madvise(reinterpret_cast<void*>(page_start), len, MADV_DONTNEED) == 0) {
+                advised += len;
+            }
+        }
+    }
+#endif
+    return advised;
 }
 
 void* Region::allocate_slow(std::size_t size, std::size_t alignment) noexcept {

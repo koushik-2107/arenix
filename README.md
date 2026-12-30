@@ -321,12 +321,16 @@ arenix_region_destroy(reg);
 arenix/
 ├── CMakeLists.txt              # C++20 build, ARENIX_MINIMAL_STATS, install/export rules
 ├── cmake/arenixConfig.cmake.in # CMake find_package config template
-├── include/arenix/             # region.hpp, pmr.hpp, thread_local.hpp, telemetry.hpp, arenix_c.h
-├── src/                        # region.cpp, telemetry.cpp, arenix_c.cpp
+├── include/arenix/             # region.hpp, allocator.hpp, pmr.hpp, thread_local.hpp, telemetry.hpp, perf.hpp, arenix_c.h
+├── cmake/                      # arenixConfig.cmake.in, arenix.pc.in, build_config.hpp.in
+├── src/                        # region.cpp, telemetry.cpp, arenix_c.cpp, perf.cpp
 ├── cli/arenix_stat.cpp         # nvidia-smi-style CLI monitor
-├── benchmarks/arenix_bench.cpp # Workloads A-F reproducible suite
+├── benchmarks/arenix_bench.cpp # Workloads A-G reproducible suite
+├── bindings/                   # python/arenix.py (ctypes), rust/ (arenix-sys)
 ├── examples/basic_usage.cpp    # Runnable C++20 + telemetry example
-├── tests/region_test.cpp       # 12 unit / multi-thread / C ABI / security test groups
+├── tests/region_test.cpp       # 18 unit / SBO / allocator / guard-page / multi-thread / C ABI / security groups
+├── research/                   # 6-page IEEEtran paper (paper.tex, paper.pdf, paper.md, figures/)
+├── SOLUTION.md                 # Complete architecture, file-by-file reference & extension roadmap
 ├── studio/
 │   ├── Cargo.toml / src/       # Zero-dep Rust HTTP server (TCP_NODELAY, TTL cache, ETag/304)
 │   └── frontend/               # React 19 + Vite + Tailwind CSS v4 (Light & Dark, 5 views)
@@ -352,8 +356,9 @@ arenix/
 - **Cross-Platform Ports**: OS abstractions for macOS (`sysctl`/`mach`) and Windows (`GlobalMemoryStatusEx`) telemetry/monitoring.
 - **Git & Release**: Initialize Git repository (`git init`) and enable `.github/workflows/ci.yml` when ready.
 
-### Ecosystem, Safety & Streaming Features (v1.1 Upgrade)
-- **Optional CMake Modes**: `ARENIX_ENABLE_HUGEPAGES` (`MADV_HUGEPAGE` on slabs `>= 2 MiB`), `ARENIX_DEBUG_POISON` (`0xAA`/`0xDD` use-after-reset detector — verified to catch `std::pmr::unordered_map` use-after-reset!), `ARENIX_BUILD_SHARED` (`libarenix_core.so`).
+### Ecosystem, Safety & Streaming Features (v1.1 + Phase 1 P0)
+- **Phase 1 (P0) Core Upgrades (`feat/phase-1-core`)**: Generated single-source-of-truth `arenix/build_config.hpp` (+ sanitizer parity on `arenix_core_shared`), stack/external buffer SBO constructor (`Region(void*, size_t, ...)` using cold `inline_head_`), `O(1)` tail `try_extend()`, `allocate_zeroed()`, overflow-checked `allocate_array<T>()`, true `2 MiB`-aligned `mmap` THP + `release_unused_pages()` (`MADV_DONTNEED`), `ARENIX_DEBUG_GUARD_PAGES` (`PROT_NONE` trailing page trapping 1-byte overflows with `SIGSEGV`), non-virtual `arenix::RegionAllocator<T>`, and opt-in LIFO destructor-tracking `arenix::ScopedRegion`. Verified across **18 test groups / 7 build modes** with zero hot-path regression (see [docs/benchmarks.md §3.F](docs/benchmarks.md)).
+- **Optional CMake Modes**: `ARENIX_ENABLE_HUGEPAGES`, `ARENIX_DEBUG_POISON` (`0xAA`/`0xDD` use-after-reset detector — verified to catch `std::pmr::unordered_map` use-after-reset!), `ARENIX_DEBUG_GUARD_PAGES`, `ARENIX_BUILD_SHARED` (`libarenix_core.so`).
 - **Multi-Core Scaling (`Workload G`)**: `ThreadLocalRegion` reaches **`3,658.5 M allocs/s`** (`3.66B/s`, **`48.8x` vs `malloc`**) across 8 threads under `ARENIX_MINIMAL_STATS=ON`.
 - **Auto-Detected Baselines & Hardware Counters**: Optional `mimalloc`/`jemalloc` via `PkgConfig` (absent on test host, honestly skipped) + Linux `perf_event_open` helper (`restricted` when `perf_event_paranoid=4`).
 - **FFI & Packaging**: `pkg-config` (`cmake/arenix.pc.in`), Python `ctypes` wrapper ([bindings/python/arenix.py](bindings/python/arenix.py)), safe Rust FFI wrapper ([bindings/rust/](bindings/rust/)), and OS telemetry seam ([studio/src/os_mem.rs](studio/src/os_mem.rs)).

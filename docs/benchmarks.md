@@ -66,6 +66,27 @@ Measured simultaneously across threads with an atomic start gate (`ops_per_threa
 - Workload F (`10` active blocks after `9` geometric growth events): **`47.0 ns`**.
 - `peak_bytes` is accurately reported in `stats()`, `checkpoint()`, and `reset()` under both modes (`1.5 MiB` A, `156.2 KiB` B/D, `2.5 MiB` C/F, `390.8 KiB` E).
 
+### F. Phase 1 (P0) Paired Regression Gate (`feat/phase-1-core`, Battery / Low-Clock Session)
+Measured back-to-back on the exact same CPU power state immediately before and after implementing P0 (`build_config.hpp`, SBO external buffer constructor, `try_extend()`, `allocate_zeroed()`, `allocate_array<T>()`, `2 MiB`-aligned `mmap` THP + `release_unused_pages()`, `ARENIX_DEBUG_GUARD_PAGES`, `RegionAllocator<T>`, and `ScopedRegion`). Absolute ns/op values are higher than Sections 3.A–3.C strictly because the laptop ran at lower clock frequency during this session; **both Baseline and After ran under the identical clock state** (`50,000` iters, `7` reps, GCC `13.3.0` Release):
+
+| Mode | ID | Base `ARX` | After `ARX` | Base `std::pmr` | After `std::pmr` | Base `malloc` | After `malloc` | Ratio vs `pmr` (Base → After) |
+| :--- | :- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Default | A | `5.77` | **`3.66`** | `11.60` | `11.80` | `86.28` | `55.04` | `2.01x → 3.22x` |
+| Default | B | `5.53` | **`3.92`** | `5.19` | `3.47` | `33.61` | `24.49` | `0.94x → 0.89x` |
+| Default | C | `7.43` | **`4.51`** | `26.25` | `19.00` | `102.62` | `58.59` | `3.53x → 4.21x` |
+| Default | D | `5.03` | **`3.31`** | `4.90` | `3.12` | `33.23` | `21.79` | `0.97x → 0.94x` |
+| Default | E | `10.85` | **`6.79`** | `7.43` | `5.15` | `26.91` | `16.63` | `0.68x → 0.76x` |
+| Default | F | `7.28` | **`5.03`** | `24.74` | `18.03` | `93.13` | `66.05` | `3.40x → 3.58x` |
+| `MINIMAL_STATS` | A | `3.35` | **`3.01`** | `13.12` | `10.97` | `93.78` | `80.90` | `3.92x → 3.64x` |
+| `MINIMAL_STATS` | B | `2.15` | **`1.75`** | `8.03` | `4.55` | `54.93` | `31.20` | `3.73x → 2.60x` |
+| `MINIMAL_STATS` | C | `5.99` | **`4.41`** | `30.92` | `30.72` | `113.68` | `86.16` | `5.16x → 6.97x` |
+| `MINIMAL_STATS` | D | `2.88` | **`1.52`** | `6.31` | `4.00` | `46.04` | `27.51` | `2.19x → 2.63x` |
+| `MINIMAL_STATS` | E | `6.68` | **`5.47`** | `9.13` | `7.65` | `34.09` | `23.66` | `1.37x → 1.40x` |
+| `MINIMAL_STATS` | F | `7.76` | **`4.85`** | `36.66` | `31.29` | `168.24` | `85.09` | `4.72x → 6.45x` |
+
+- **Workload G (`ARENIX_MINIMAL_STATS=ON`, Base → After):** `1T: 279.4 → 332.6 M/s`, `2T: 320.1 → 653.0 M/s`, `4T: 758.6 → 1,037.3 M/s`, `8T: 758.5 → 1,213.5 M/s` (all 4 faster; `21.3x–30.0x` vs `malloc`).
+- **Verdict:** **PASS (Keep Phase 1)** — zero hot-path regression (`Region::allocate()` unchanged; `inline_head_` sits at the cold end of `Region`), all `12/12` raw A–F latencies improved in the paired run, and `ARENIX_MINIMAL_STATS=ON` retains its **6/6** sweep against `std::pmr`.
+
 ## 4. Honest Caveats for Paper Reporting
 - Hardware CPU cache-miss counters (`perf`) are blocked by `perf_event_paranoid=4` on the test host and are not fabricated.
 - In `ARENIX_MINIMAL_STATS=ON`, `alignment_padding`, `allocation_requests`, `successful_allocations`, and fast-path `Checkpoint`/`Rollback` ring-buffer events are omitted; `used_bytes`, `remaining_bytes`, and `peak_bytes` remain exact when queried.

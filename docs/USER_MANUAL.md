@@ -129,10 +129,18 @@ cmake --build build-lib -j"$(nproc)"
 | Option | Default | Effect |
 | :--- | :-: | :--- |
 | `ARENIX_MINIMAL_STATS` | `OFF` | Strips hot-path counter & checkpoint event writes for maximum speed. |
-| `ARENIX_ENABLE_HUGEPAGES` | `OFF` | Hints Linux `madvise(..., MADV_HUGEPAGE)` on backing slabs `>= 2 MiB` (safe fallback if unsupported). |
+| `ARENIX_ENABLE_HUGEPAGES` | `OFF` | Allocates slabs `>= 2 MiB` via `2 MiB`-aligned `mmap` on Linux with `madvise(..., MADV_HUGEPAGE)` and supports `release_unused_pages()` (`MADV_DONTNEED`). |
 | `ARENIX_DEBUG_POISON` | `OFF` | Fills fresh slabs with `0xAA` and reclaimed bytes on `reset()`/`rollback()` with `0xDD` to catch use-after-reset bugs. |
+| `ARENIX_DEBUG_GUARD_PAGES` | `OFF` | Backs slabs with `mmap` + trailing `PROT_NONE` guard page on Linux so 1-byte overflows trap immediately via `SIGSEGV`. |
 | `ARENIX_BUILD_SHARED` | `OFF` | Builds `libarenix_core.so` for Python `ctypes` and dynamic FFI bindings. |
-| `ARENIX_ENABLE_SANITIZERS` | `OFF` | Enables ASan + UBSan across library, tools, and tests. |
+| `ARENIX_ENABLE_SANITIZERS` | `OFF` | Enables ASan + UBSan across static/shared libraries, tools, and tests. |
+
+*(All build flags are written once into generated `arenix/build_config.hpp`, installed alongside public headers so downstream callers always match the compiled library.)*
+
+**Phase 1 (P0) Core API additions** (`include/arenix/region.hpp`, `include/arenix/allocator.hpp`):
+- **External/stack buffer (SBO) constructor:** `Region(void* buf, std::size_t bytes, ...)` — zero heap allocations until growth is needed.
+- **Helpers:** `try_extend(ptr, old_sz, new_sz)`, `allocate_zeroed(sz, align)`, `allocate_array<T>(count, align)`, and `release_unused_pages()`.
+- **Non-virtual STL allocator & safe unwinding:** `arenix::RegionAllocator<T>` and opt-in LIFO destructor-tracking `arenix::ScopedRegion`.
 
 ```bash
 # Catch use-after-reset bugs with debug poisoning + ASan

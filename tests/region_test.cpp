@@ -1,3 +1,4 @@
+#include "arenix/allocator.hpp"
 #include "arenix/arenix_c.h"
 #include "arenix/perf.hpp"
 #include "arenix/pmr.hpp"
@@ -9,16 +10,23 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+
+#if defined(__linux__) && defined(ARENIX_DEBUG_GUARD_PAGES)
+#include <csignal>
+#include <sys/wait.h>
+#endif
 
 #define ARENIX_CHECK(cond)                                                     \
     do {                                                                       \
@@ -435,6 +443,149 @@ void test_debug_poison_and_perf() {
 #endif
 }
 
+void test_external_sbo_buffer() {
+    alignas(64) std::byte stack_buf[512];
+    arenix::Region r(stack_buf, sizeof(stack_buf), arenix::GrowthPolicy::Geometric2x,
+                     2048, arenix::ResetPolicy::ReleaseExtraBlocks);
+    ARENIX_CHECK(r.is_valid());
+    auto* p = static_cast<std::uint8_t*>(r.allocate(128, 64));
+    ARENIX_CHECK(p != nullptr && is_aligned(p, 64));
+    const auto base = reinterpret_cast<std::uintptr_t>(stack_buf);
+    const auto p_addr = reinterpret_cast<std::uintptr_t>(p);
+    ARENIX_CHECK(p_addr >= base && p_addr + 128 <= base + sizeof(stack_buf));
+    p[0] = 0x55;
+    // Spill beyond stack buffer onto heap block.
+    void* spilled = r.allocate(512, 64);
+    ARENIX_CHECK(spilled != nullptr);
+    ARENIX_CHECK(r.stats().active_blocks == 2);
+    // Reset frees heap block while keeping caller-owned external head intact.
+    r.reset();
+    ARENIX_CHECK(r.stats().active_blocks == 1);
+    ARENIX_CHECK(r.stats().used_bytes == 0);
+    // Invalid external buffer constructor produces invalid Region cleanly.
+    arenix::Region bad(nullptr, 512);
+    ARENIX_CHECK(!bad.is_valid());
+    arenix::Region tiny(stack_buf, 0);
+    ARENIX_CHECK(!tiny.is_valid());
+}
+
+void test_try_extend_zeroed_and_array() {
+    arenix::Region r(256, arenix::GrowthPolicy::None);
+    auto* buf = static_cast<std::uint8_t*>(r.allocate_zeroed(32, 16));
+    ARENIX_CHECK(buf != nullptr);
+    for (int i = 0; i < 32; ++i) {
+        ARENIX_CHECK(buf[i] == 0);
+    }
+    // Grow tail in place without copy.
+    buf[0] = 0xAB;
+    buf[31] = 0xCD;
+    ARENIX_CHECK(r.try_extend(buf, 32, 64));
+    ARENIX_CHECK(buf[0] == 0xAB && buf[31] == 0xCD);
+    ARENIX_CHECK(r.try_extend(buf, 64, 64));
+    ARENIX_CHECK(!r.try_extend(buf, 64, 32));
+    // Allocate a second chunk so `buf` is no longer at the tail.
+    auto* second = r.allocate(16, 16);
+    ARENIX_CHECK(second != nullptr);
+    ARENIX_CHECK(!r.try_extend(buf, 64, 96));
+    // Trying to extend past end of slab fails cleanly.
+    ARENIX_CHECK(!r.try_extend(second, 16, 4096));
+
+    // Checked typed array allocation (overflow + normal).
+    ARENIX_CHECK(r.allocate_array<std::uint64_t>(0) == nullptr);
+    ARENIX_CHECK(r.allocate_array<std::uint64_t>(
+                     std::numeric_limits<std::size_t>::max() / 4) == nullptr);
+    auto* arr = r.allocate_array<std::uint32_t>(4);
+    ARENIX_CHECK(arr != nullptr && is_aligned(arr, alignof(std::uint32_t)));
+    arr[0] = 10;
+    arr[3] = 40;
+    ARENIX_CHECK(arr[0] == 10 && arr[3] == 40);
+}
+
+struct TrackedObj {
+    std::vector<int>* log;
+    int id;
+    TrackedObj(std::vector<int>* l, int i, bool fail = false) : log(l), id(i) {
+        if (fail) {
+            throw std::runtime_error("boom");
+        }
+        log->push_back(id);
+    }
+    ~TrackedObj() noexcept { log->push_back(-id); }
+};
+
+void test_region_allocator_and_scoped_region() {
+    arenix::Region r(4096, arenix::GrowthPolicy::Geometric2x);
+    {
+        arenix::RegionAllocator<int> alloc(r);
+        std::vector<int, arenix::RegionAllocator<int>> vec(alloc);
+        for (int i = 0; i < 64; ++i) {
+            vec.push_back(i * 2);
+        }
+        ARENIX_CHECK(vec[63] == 126);
+        ARENIX_CHECK(alloc == arenix::RegionAllocator<int>(r));
+    }
+    r.reset();
+
+    std::vector<int> log;
+    {
+        arenix::ScopedRegion scoped(r);
+        ARENIX_CHECK(scoped.construct_managed<TrackedObj>(&log, 1) != nullptr);
+        const auto scp = scoped.checkpoint();
+        ARENIX_CHECK(scoped.construct_managed<TrackedObj>(&log, 2) != nullptr);
+        ARENIX_CHECK(scoped.construct_managed<TrackedObj>(&log, 3) != nullptr);
+        ARENIX_CHECK(scoped.managed_count() == 3);
+        bool threw = false;
+        try {
+            (void)scoped.construct_managed<TrackedObj>(&log, 99, true);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        ARENIX_CHECK(threw && scoped.managed_count() == 3);
+
+        // Partial LIFO rollback destroys 3 then 2, leaving 1 alive.
+        ARENIX_CHECK(scoped.rollback(scp));
+        ARENIX_CHECK(scoped.managed_count() == 1);
+        ARENIX_CHECK((log == std::vector<int>{1, 2, 3, -3, -2}));
+
+        // Reset invalidates previous checkpoint; stale rollback must NOT fire destructors.
+        scoped.reset();
+        ARENIX_CHECK(scoped.managed_count() == 0);
+        ARENIX_CHECK(!scoped.rollback(scp));
+        ARENIX_CHECK((log == std::vector<int>{1, 2, 3, -3, -2, -1}));
+    }
+}
+
+void test_mmap_hugepages_and_guard_pages() {
+#if defined(__linux__) && defined(ARENIX_ENABLE_HUGEPAGES) && !defined(ARENIX_DEBUG_GUARD_PAGES)
+    constexpr std::size_t k2MiB = 2ULL * 1024ULL * 1024ULL;
+    arenix::Region hp(k2MiB, arenix::GrowthPolicy::None);
+    ARENIX_CHECK(hp.is_valid());
+    std::array<arenix::BlockSnapshot, 2> snaps{};
+    ARENIX_CHECK(hp.snapshot_blocks(snaps.data(), snaps.size()) == 1);
+    ARENIX_CHECK((snaps[0].base_addr % k2MiB) == 0);
+    ARENIX_CHECK(hp.allocate(64, 64) != nullptr);
+    const std::size_t released = hp.release_unused_pages();
+    ARENIX_CHECK(released > 0);
+#endif
+#if defined(__linux__) && defined(ARENIX_DEBUG_GUARD_PAGES)
+    const pid_t pid = ::fork();
+    ARENIX_CHECK(pid >= 0);
+    if (pid == 0) {
+        arenix::Region gp(4096, arenix::GrowthPolicy::None);
+        auto* p = static_cast<volatile std::uint8_t*>(gp.allocate(4096, 64));
+        if (!p) {
+            ::_exit(2);
+        }
+        // 1-byte overflow past slab end must hit PROT_NONE guard page (SIGSEGV).
+        p[4096] = 0xFF;
+        ::_exit(0);
+    }
+    int status = 0;
+    ARENIX_CHECK(::waitpid(pid, &status, 0) == pid);
+    ARENIX_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -452,6 +603,10 @@ int main() {
     test_c_abi();
     test_hot_path_and_oversized_reuse_invariants();
     test_debug_poison_and_perf();
-    std::cout << "All 14 Arenix test groups passed.\n";
+    test_external_sbo_buffer();
+    test_try_extend_zeroed_and_array();
+    test_region_allocator_and_scoped_region();
+    test_mmap_hugepages_and_guard_pages();
+    std::cout << "All 18 Arenix test groups passed.\n";
     return 0;
 }

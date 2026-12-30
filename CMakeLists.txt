@@ -10,11 +10,18 @@ include(CMakePackageConfigHelpers)
 
 option(ARENIX_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(ARENIX_MINIMAL_STATS "Strip per-allocation stats updates on the inline fast path" OFF)
-option(ARENIX_ENABLE_HUGEPAGES "Hint Linux MADV_HUGEPAGE on slabs >= 2 MiB" OFF)
+option(ARENIX_ENABLE_HUGEPAGES "Hint Linux MADV_HUGEPAGE on 2 MiB-aligned mmap slabs >= 2 MiB" OFF)
 option(ARENIX_DEBUG_POISON "Poison fresh slabs (0xAA) and reclaimed bytes (0xDD)" OFF)
+option(ARENIX_DEBUG_GUARD_PAGES "Back slabs with mmap + trailing PROT_NONE guard page (Linux)" OFF)
 option(ARENIX_BUILD_SHARED "Build shared libarenix_core.so for Python/FFI bindings" OFF)
 option(ARENIX_BUILD_TESTS "Build Arenix unit and integration tests" ON)
 option(ARENIX_BUILD_TOOLS "Build arenix-stat, arenix-bench, and examples" ON)
+
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_config.hpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/arenix/build_config.hpp"
+    @ONLY
+)
 
 add_library(arenix_core STATIC
     src/region.cpp
@@ -26,6 +33,7 @@ add_library(arenix::arenix_core ALIAS arenix_core)
 
 target_include_directories(arenix_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_compile_features(arenix_core PUBLIC cxx_std_20)
@@ -33,15 +41,6 @@ target_compile_options(arenix_core PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion
 )
 set_target_properties(arenix_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-if(ARENIX_MINIMAL_STATS)
-    target_compile_definitions(arenix_core PUBLIC ARENIX_MINIMAL_STATS)
-endif()
-if(ARENIX_ENABLE_HUGEPAGES)
-    target_compile_definitions(arenix_core PUBLIC ARENIX_ENABLE_HUGEPAGES)
-endif()
-if(ARENIX_DEBUG_POISON)
-    target_compile_definitions(arenix_core PUBLIC ARENIX_DEBUG_POISON)
-endif()
 
 if(ARENIX_BUILD_SHARED)
     add_library(arenix_core_shared SHARED
@@ -57,21 +56,13 @@ if(ARENIX_BUILD_SHARED)
     )
     target_include_directories(arenix_core_shared PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
     target_compile_features(arenix_core_shared PUBLIC cxx_std_20)
     target_compile_options(arenix_core_shared PRIVATE
         -Wall -Wextra -Wpedantic -Wshadow -Wconversion
     )
-    if(ARENIX_MINIMAL_STATS)
-        target_compile_definitions(arenix_core_shared PUBLIC ARENIX_MINIMAL_STATS)
-    endif()
-    if(ARENIX_ENABLE_HUGEPAGES)
-        target_compile_definitions(arenix_core_shared PUBLIC ARENIX_ENABLE_HUGEPAGES)
-    endif()
-    if(ARENIX_DEBUG_POISON)
-        target_compile_definitions(arenix_core_shared PUBLIC ARENIX_DEBUG_POISON)
-    endif()
 endif()
 
 # Optional auto-detected mimalloc / jemalloc baselines (benchmarks only; never required).
@@ -138,7 +129,7 @@ if(ARENIX_BUILD_TESTS)
 endif()
 
 if(ARENIX_ENABLE_SANITIZERS)
-    foreach(tgt IN ITEMS arenix_core arenix-stat arenix-bench arenix_basic_example arenix_tests)
+    foreach(tgt IN ITEMS arenix_core arenix_core_shared arenix-stat arenix-bench arenix_basic_example arenix_tests)
         if(TARGET ${tgt})
             target_compile_options(${tgt} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
             target_link_options(${tgt} PRIVATE -fsanitize=address,undefined)
@@ -191,6 +182,11 @@ install(TARGETS ${ARENIX_EXPORT_TARGETS}
 
 install(DIRECTORY include/arenix
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/arenix/build_config.hpp"
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/arenix
 )
 
 install(EXPORT arenixTargets

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "arenix/build_config.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -54,6 +56,10 @@ struct Block {
     std::size_t offset = 0;
     std::size_t padding_bytes = 0;
     bool is_oversized = false;
+    bool is_external = false;
+    bool is_mmap = false;
+    void* mmap_base = nullptr;
+    std::size_t mmap_len = 0;
     Block* next = nullptr;
 };
 
@@ -99,6 +105,16 @@ public:
                     GrowthPolicy policy = GrowthPolicy::Geometric2x,
                     std::size_t max_block_size = kDefaultMaxBlock,
                     ResetPolicy reset_policy = ResetPolicy::RetainBlocks) noexcept;
+
+    /// Initializes a region backed by a caller-owned buffer (e.g., stack array)
+    /// so small scratch workloads incur zero heap allocations until growth is needed.
+    /// The external buffer must outlive this Region and is never freed by Arenix.
+    explicit Region(void* external_buffer,
+                    std::size_t buffer_bytes,
+                    GrowthPolicy policy = GrowthPolicy::Geometric2x,
+                    std::size_t max_block_size = kDefaultMaxBlock,
+                    ResetPolicy reset_policy = ResetPolicy::RetainBlocks) noexcept;
+
     ~Region() noexcept;
 
     Region(const Region&) = delete;
@@ -144,6 +160,32 @@ public:
         return allocate_slow(size, alignment);
     }
 
+    /// Allocates `size` zero-initialized bytes aligned to `alignment`.
+    [[nodiscard]] void* allocate_zeroed(
+        std::size_t size,
+        std::size_t alignment = alignof(std::max_align_t)) noexcept;
+
+    /// Overflow-checked array allocation inside the region.
+    template <typename T>
+    [[nodiscard]] T* allocate_array(std::size_t count,
+                                      std::size_t alignment = alignof(T)) noexcept {
+        if (count == 0 || count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
+            return nullptr;
+        }
+        return static_cast<T*>(allocate(count * sizeof(T), alignment));
+    }
+
+    /// Attempts O(1) in-place growth of the most recent allocation at the tail
+    /// of the current block without copying. Returns false if `ptr` is not at the
+    /// live bump cursor, `new_size < old_size`, or the current slab lacks room.
+    [[nodiscard]] bool try_extend(void* ptr,
+                                  std::size_t old_size,
+                                  std::size_t new_size) noexcept;
+
+    /// Releases unused page-aligned trailing pages of mmap-backed slabs back to
+    /// the OS via MADV_DONTNEED without freeing block metadata. Returns bytes advised.
+    std::size_t release_unused_pages() noexcept;
+
     /// Constructs a T inside the region via placement new.
     /// Returns nullptr if allocation fails. Destructors are NOT called automatically.
     template <typename T, typename... Args>
@@ -174,6 +216,7 @@ public:
     [[nodiscard]] Stats stats() const noexcept;
     [[nodiscard]] GrowthPolicy policy() const noexcept { return policy_; }
     [[nodiscard]] ResetPolicy reset_policy() const noexcept { return reset_policy_; }
+    [[nodiscard]] std::size_t reset_epoch() const noexcept { return reset_epoch_; }
 
 private:
     void* allocate_slow(std::size_t size, std::size_t alignment) noexcept;
@@ -204,6 +247,8 @@ private:
     std::size_t event_head_ = 0;
     std::size_t event_count_ = 0;
     std::uint64_t event_seq_ = 0;
+    // Cold inline header for caller-owned/stack initial backing buffer (zero heap allocs).
+    Block inline_head_{};
 };
 
 [[nodiscard]] const char* to_string(GrowthPolicy policy) noexcept;

@@ -112,8 +112,10 @@ Checkpoints store `(owner, block, offset, used_bytes, alignment_padding, reset_e
 
 ### 4.3 Oversized Isolation, Hugepages, and Poisoning
 - **Oversized isolation:** Requests larger than `next_regular` allocate a dedicated `is_oversized = true` slab without inflating `last_regular_capacity_`, and after `reset()`, small regular requests skip retained oversized slabs.
-- **`ARENIX_ENABLE_HUGEPAGES` (`OFF` default):** Applies best-effort Linux `madvise(..., MADV_HUGEPAGE)` on page-aligned spans of slabs `>= 2 MiB`; unsupported kernels/cgroups fall back silently.
+- **`ARENIX_ENABLE_HUGEPAGES` (`OFF` default):** Allocates slabs `>= 2 MiB` via `2 MiB`-aligned Linux `mmap` with `madvise(..., MADV_HUGEPAGE)` and supports `release_unused_pages()` (`MADV_DONTNEED`).
 - **`ARENIX_DEBUG_POISON` (`OFF` default):** Fills fresh slabs with `0xAA` and bytes reclaimed via `reset()`/`rollback()` with `0xDD` to catch uninitialized reads and use-after-reset errors immediately.
+- **`ARENIX_DEBUG_GUARD_PAGES` (`OFF` default):** Backs slabs with `mmap` + trailing `PROT_NONE` guard page so 1-byte overflows trap immediately with `SIGSEGV`.
+- **Phase 1 (P0) Core APIs:** Generated `arenix/build_config.hpp`, zero-heap SBO external-buffer constructor (cold `inline_head_`), `O(1)` tail `try_extend()`, `allocate_zeroed()`, overflow-checked `allocate_array<T>()`, non-virtual `RegionAllocator<T>`, and opt-in LIFO `ScopedRegion`.
 
 ---
 
@@ -225,7 +227,7 @@ Default full-telemetry mode also beats `malloc+free` by `3.0x–16.4x` on every 
 
 ## 10. Conclusion and Reproducibility
 
-Arenix shows that region allocation can achieve sub-nanosecond latency, linear multi-core throughput, strong memory safety checks, and rich live observability in a single zero-dependency toolkit. All 11 CTest cases (14 unit/security groups) pass under GCC 13.3.0 Release, GCC Debug ASan+UBSan, Clang 18.1.3 Release, `ARENIX_MINIMAL_STATS=ON`, `ARENIX_DEBUG_POISON=ON` + ASan, and `ARENIX_ENABLE_HUGEPAGES=ON`, along with `find_package`, `pkg-config`, Python `ctypes`, Rust FFI, and Rust Studio (`5/5`) tests.
+Arenix shows that region allocation can achieve sub-nanosecond latency, linear multi-core throughput, strong memory safety checks, and rich live observability in a single zero-dependency toolkit. All 11 CTest cases (18 test groups) pass under GCC 13.3.0 Release, GCC Debug ASan+UBSan+Shared, Clang 18.1.3 Release, `ARENIX_MINIMAL_STATS=ON`, `ARENIX_DEBUG_POISON=ON` + ASan, `ARENIX_ENABLE_HUGEPAGES=ON`, and `ARENIX_DEBUG_GUARD_PAGES=ON`, along with `find_package`, `pkg-config`, Python `ctypes`, Rust FFI, and Rust Studio (`5/5`) tests.
 
 ```bash
 # 1. Default & minimal-stats builds
