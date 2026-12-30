@@ -1,0 +1,21 @@
+#pragma once
+
+// Generated automatically by CMake from cmake/build_config.hpp.in.
+// Ensures downstream consumers always match the exact compile-time ABI/mode
+// flags used to build libarenix_core.
+
+#ifndef ARENIX_MINIMAL_STATS
+#cmakedefine ARENIX_MINIMAL_STATS
+#endif
+
+#ifndef ARENIX_ENABLE_HUGEPAGES
+#cmakedefine ARENIX_ENABLE_HUGEPAGES
+#endif
+
+#ifndef ARENIX_DEBUG_POISON
+#cmakedefine ARENIX_DEBUG_POISON
+#endif
+
+#ifndef ARENIX_DEBUG_GUARD_PAGES
+#cmakedefine ARENIX_DEBUG_GUARD_PAGES
+#endif

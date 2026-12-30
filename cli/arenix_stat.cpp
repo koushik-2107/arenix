@@ -1,3 +1,4 @@
+#include "arenix/perf.hpp"
 #include "arenix/region.hpp"
 #include "arenix/telemetry.hpp"
 
@@ -80,12 +81,16 @@ std::string pad_right(const std::string& s, std::size_t width) {
 }
 
 std::string detect_perf_note() {
-    std::ifstream in("/proc/sys/kernel/perf_event_paranoid");
-    int lvl = 99;
-    if (in >> lvl && lvl >= 3) {
-        return "restricted (lvl=" + std::to_string(lvl) + ")";
+    const std::string status = arenix::detect_perf_status();
+    if (status.rfind("available", 0) == 0) {
+        return "available";
     }
-    return "Run w/ perf stat";
+    const std::size_t eq = status.find('=');
+    if (eq != std::string::npos) {
+        const std::size_t end = status.find_first_of(";)", eq + 1);
+        return "restricted (lvl=" + status.substr(eq + 1, end - (eq + 1)) + ")";
+    }
+    return "restricted";
 }
 
 bool parse_policy(const std::string& s, arenix::GrowthPolicy* out) {

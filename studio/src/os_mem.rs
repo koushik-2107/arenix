@@ -137,11 +137,29 @@ mod platform {
         }
     }
 
+    fn has_perf_capability() -> bool {
+        if current_uid() == 0 {
+            return true;
+        }
+        if let Ok(content) = fs::read_to_string("/proc/self/status") {
+            for line in content.lines() {
+                if let Some(rest) = line.strip_prefix("CapEff:") {
+                    if let Ok(cap_eff) = u64::from_str_radix(rest.trim(), 16) {
+                        const CAP_SYS_ADMIN: u64 = 1u64 << 21;
+                        const CAP_PERFMON: u64 = 1u64 << 38;
+                        return (cap_eff & (CAP_SYS_ADMIN | CAP_PERFMON)) != 0;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn detect_perf_status() -> (String, String) {
         match fs::read_to_string("/proc/sys/kernel/perf_event_paranoid") {
             Ok(raw) => {
                 let lvl = raw.trim().parse::<i32>().unwrap_or(99);
-                if lvl >= 3 {
+                if lvl >= 3 && !has_perf_capability() {
                     (
                         "UNKNOWN".to_string(),
                         format!(

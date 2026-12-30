@@ -17,22 +17,42 @@ jobs:
             mode: Release
             sanitizers: "OFF"
             minimal_stats: "OFF"
+            extra_flags: ""
           - compiler: g++
             mode: Release-MinimalStats
             sanitizers: "OFF"
             minimal_stats: "ON"
+            extra_flags: ""
           - compiler: g++
             mode: Debug-ASan-UBSan
             sanitizers: "ON"
             minimal_stats: "OFF"
+            extra_flags: "-DARENIX_BUILD_SHARED=ON"
+          - compiler: g++
+            mode: Debug-Poison-ASan
+            sanitizers: "ON"
+            minimal_stats: "OFF"
+            extra_flags: "-DARENIX_DEBUG_POISON=ON"
+          - compiler: g++
+            mode: Release-Hugepages
+            sanitizers: "OFF"
+            minimal_stats: "OFF"
+            extra_flags: "-DARENIX_ENABLE_HUGEPAGES=ON"
+          - compiler: g++
+            mode: Release-GuardPages
+            sanitizers: "OFF"
+            minimal_stats: "OFF"
+            extra_flags: "-DARENIX_DEBUG_GUARD_PAGES=ON"
           - compiler: clang++
             mode: Release
             sanitizers: "OFF"
             minimal_stats: "OFF"
+            extra_flags: ""
           - compiler: clang++
             mode: Debug-ASan-UBSan
             sanitizers: "ON"
             minimal_stats: "OFF"
+            extra_flags: ""
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -42,6 +62,7 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.sanitizers == 'ON' && 'Debug' || 'Release' }}
           -DARENIX_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
           -DARENIX_MINIMAL_STATS=${{ matrix.minimal_stats }}
+          ${{ matrix.extra_flags }}
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Test
@@ -52,8 +73,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Run package smoke test (C++20 + C11)
+      - name: Run package smoke test (C++20 + C11 + pkg-config + Python ctypes)
         run: bash scripts/verify_package.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust FFI smoke test (arenix-sys)
+        run: |
+          cmake -S . -B build-ffi -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ffi -j"$(nproc)"
+          cd bindings/rust && RUSTFLAGS="-L ${PWD}/../../build-ffi -l static=arenix_core -l dylib=stdc++" cargo run --example smoke
 
   rust-studio:
     name: React + Tailwind & Rust Arenix Studio

@@ -16,16 +16,17 @@ Ensure **Arenix Studio** and its telemetry snapshots are strictly **local-only**
 | Abuse Case | Mitigation | Verification |
 | :--- | :--- | :--- |
 | External LAN / WAN access | `validate_loopback_ip()` rejects any non-loopback IP (`0.0.0.0`, `::`, LAN IPs). Default bind is `127.0.0.1`. | Rust test `rejects_non_loopback_bind` |
-| Unauthorized local HTTP caller | 256-bit random token from `/dev/urandom` checked with constant-time `ct_eq`; default-deny on all `/api/*` and `/app.js`. | Rust test `http_security_negative_and_positive_flow` |
+| Unauthorized local HTTP caller | 256-bit random token from `/dev/urandom` checked with constant-time `ct_eq`; default-deny on all `/api/*` (including `/api/stream`, `/api/bench/export`, `/api/cache/clear`) and `/assets/app.js`. | Rust test `http_security_negative_and_positive_flow` |
 | Token leaked in URL / browser history | `GET /?token=<hex>` exchanges token for `HttpOnly; SameSite=Strict; Path=/` cookie and `302` redirects to `/`. | Rust test `http_security_negative_and_positive_flow` |
 | DNS rebinding | Strict `Host` allowlist (`127.0.0.1:<port>`, `localhost:<port>`, `[::1]:<port>`). | Rust tests `host_and_origin_guards` & HTTP `403` |
 | Cross-site request forgery (CSRF) | `Origin` + `Sec-Fetch-Site` checks on `POST` + `SameSite=Strict` cookie. | Rust tests `host_and_origin_guards` & HTTP `403` |
 | XSS / third-party CDN exfiltration | Zero external scripts/fonts/CDNs; DOM built with `textContent` / `createElementNS` (no `innerHTML`); strict `CSP: default-src 'none'; script-src 'self'; style-src 'self'`. | Header assertion + browser console check |
-| Shell / argument injection | Zero shell execution; `Command::new(...).args(...)` with strict allowlists (`all\|a..f`, `none\|fixed\|geometric2x`) and clamped numeric ranges. | Rust test `allowlists_and_filename_checks` |
-| Path traversal / symlink attacks | C++ telemetry checks `lstat`, rejects `..`, uses `O_NOFOLLOW`, `0700` dir, `0600` file, atomic rename. Rust verifies owner UID, non-symlink, regular file, max `512 KiB`. | C++ test `test_telemetry_and_security` + Rust `is_safe_filename` |
+| Shell / argument injection | Zero shell execution; `Command::new(...).args(...)` with strict allowlists (`all\|a..g`, `none\|fixed\|geometric2x`, `mixed\|a`) and clamped numeric ranges. Export format allowlisted (`csv\|markdown\|latex`). | Rust test `allowlists_and_filename_checks` |
+| Path traversal / symlink attacks | C++ telemetry checks `lstat`, rejects `..`, uses `O_NOFOLLOW`, `0700` dir, `0600` file, atomic rename. Rust verifies owner UID, non-symlink, regular file, max `512 KiB`, and safe `bench_*.json` names on `POST /api/cache/clear`. | C++ test `test_telemetry_and_security` + Rust `is_safe_filename` |
 | Orphaned child processes | `arenix-stat` supports `--exit-with-parent` and exits when parent `arenix-studio` terminates; `POST /api/session/stop` kills and reaps immediately. | Live runtime check |
 | Container escape / host memory exposure | Non-root user (`1000:1000`), `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, NO `--privileged`, NO `/dev/mem`; `arenix-bench` and `arenix-stat` run with `network_mode: "none"`. | `docker inspect` + Compose config |
-| Slowloris / oversized body DoS | 5s socket read/write timeouts, max 64 headers, max `8 KiB` header line, max `64 KiB` body, mutex guarding one benchmark at a time. | Code review in `studio/src/http.rs` |
+| Slowloris / oversized body / SSE flood | 5s socket read/write timeouts, max 64 headers, max `8 KiB` header line, max `64 KiB` body, mutex guarding one benchmark at a time, `MAX_SSE_CLIENTS = 8` (returns `503` beyond cap). | Code review in `studio/src/http.rs` & `main.rs` |
+| Slab buffer overflow / use-after-reset | Opt-in `ARENIX_DEBUG_POISON=ON` (`0xAA`/`0xDD`), `ARENIX_DEBUG_GUARD_PAGES=ON` (trailing `PROT_NONE` page causing `SIGSEGV`), and generated `arenix/build_config.hpp` preventing flag mismatch. | C++ `test_debug_poison_and_perf` & `test_mmap_hugepages_and_guard_pages` |
 
 ## 4. Residual Risks
 - Local `root` or the same OS user running privileged inspection can always read local user memory/processes (by OS design).
