@@ -1,9 +1,5 @@
 # Arenix — Cache-Aware Region Allocator & Local Monitoring Studio
 
-![Arenix Studio — Overview Dashboard (Light Theme)](docs/images/studio-full.png)
-
-![Arenix Studio — Overview Dashboard (Dark Theme)](docs/images/studio-full-dark.png)
-
 **Arenix** is a complete, industry-style systems engineering toolkit built around a **cache-line-aligned C++20 region (arena) memory allocator**, paired with:
 
 - **`arenix_core`** — Zero-dependency static C++20 library with inline `O(1)` bump-pointer allocation, `64 B`-aligned chained blocks, isolated oversized slabs, RAII `CheckpointGuard`, lock-free `ThreadLocalRegion` arenas, `std::pmr::memory_resource` adapter, optional `ARENIX_MINIMAL_STATS` fast path, and a universal **C11 ABI (`arenix_c.h`)**.
