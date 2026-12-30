@@ -26,9 +26,6 @@
 #ifdef ARENIX_HAS_MIMALLOC
 #include <mimalloc.h>
 #endif
-#ifdef ARENIX_HAS_JEMALLOC
-#include <jemalloc/jemalloc.h>
-#endif
 
 namespace {
 
@@ -415,27 +412,6 @@ WorkloadResult run_workload(const WorkloadSpec& spec,
                 }
             }
 #endif
-#ifdef ARENIX_HAS_JEMALLOC
-            {
-                std::vector<void*> je_ptrs;
-                je_ptrs.reserve(iterations);
-                const auto je0 = Clock::now();
-                for (std::size_t i = 0; i < iterations; ++i) {
-                    const std::size_t sz = (spec.id == "a") ? 32 : kMixedSizes[i % kPatternCount];
-                    void* p = je_malloc(sz);
-                    do_not_optimize(p);
-                    je_ptrs.push_back(p);
-                }
-                for (void* p : je_ptrs) je_free(p);
-                const auto je1 = Clock::now();
-                if (record) {
-                    jemalloc_samples.push_back(
-                        std::chrono::duration<double, std::nano>(je1 - je0).count() /
-                        static_cast<double>(iterations));
-                }
-            }
-#endif
-
             std::vector<void*> ptrs;
             ptrs.reserve(iterations);
             const auto m0 = Clock::now();
@@ -788,6 +764,31 @@ void print_table(const std::vector<WorkloadResult>& results,
     }
     std::cout << "Hardware/Perf: " << detect_cpu_model() << " | " << detect_os()
               << " | perf: " << perf_status << "\n";
+    const bool has_je = std::any_of(results.begin(), results.end(),
+                                    [](const WorkloadResult& r) { return r.jemalloc_median_ns > 0.0; });
+    const bool has_mi = std::any_of(results.begin(), results.end(),
+                                    [](const WorkloadResult& r) { return r.mimalloc_median_ns > 0.0; });
+    const bool has_perf = std::any_of(results.begin(), results.end(),
+                                      [](const WorkloadResult& r) { return r.perf.available; });
+    if (has_je || has_mi || has_perf) {
+        std::cout << "Extra Baselines / Hardware Counters:\n";
+        std::cout << std::fixed;
+        for (const auto& r : results) {
+            std::cout << "  [" << r.spec.id << "]";
+            if (has_je) {
+                std::cout << " jemalloc=" << std::setprecision(2) << r.jemalloc_median_ns << " ns";
+            }
+            if (has_mi) {
+                std::cout << " mimalloc=" << std::setprecision(2) << r.mimalloc_median_ns << " ns";
+            }
+            if (has_perf) {
+                std::cout << " | L1d_miss=" << r.perf.l1d_misses
+                          << " LLC_miss=" << r.perf.llc_misses
+                          << " br_miss=" << r.perf.branch_misses;
+            }
+            std::cout << "\n";
+        }
+    }
 
     if (!explain) {
         return;

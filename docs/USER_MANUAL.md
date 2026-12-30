@@ -60,7 +60,7 @@ Arenix is a **single-threaded, cache-line-aligned (`64 B`) region (arena) alloca
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 2. Verify all 11 CTest checks (including 13 unit/security test groups)
+# 2. Verify all 11 CTest checks (including 19 unit/security test groups)
 ctest --test-dir build --output-on-failure
 
 # 3. Run the interactive allocator readout with plain-English explanations
@@ -142,7 +142,17 @@ cmake --build build-lib -j"$(nproc)"
 - **Helpers:** `try_extend(ptr, old_sz, new_sz)`, `allocate_zeroed(sz, align)`, `allocate_array<T>(count, align)`, and `release_unused_pages()`.
 - **Non-virtual STL allocator & safe unwinding:** `arenix::RegionAllocator<T>` and opt-in LIFO destructor-tracking `arenix::ScopedRegion`.
 
+**Phase 2 (P1) Scalability & ABI additions** (`include/arenix/{region.hpp,thread_local.hpp,arenix_c.h}`):
+- **Movable `Region`:** `std::move` works safely across factory returns and `std::vector<Region>` (including external SBO buffers) via atomic `uint64_t region_id_` (`r.id()`).
+- **Intrusive slabs & segregated oversized lists:** Single-allocation `[Block | payload]` slabs (trailing page on `2 MiB` THP slabs) and separate `oversized_head_`/`oversized_free_` lists that recycle without pinning the regular chain.
+- **Cross-thread `RegionPool`:** `pool.acquire_scoped()` returns an RAII `Lease` that resets and returns the arena to a bounded pool on scope exit.
+- **Expanded C11 ABI (`ARENIX_API`):** Adds `arenix_region_create_ex`, `arenix_region_alloc_zeroed`, `arenix_region_try_extend`, `arenix_region_snapshot_blocks`, and `arenix_region_snapshot_events` (mirrored in `bindings/python/arenix.py` and `bindings/rust/`).
+- **Benchmarking `jemalloc` cleanly on Ubuntu:** Use `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 ./build-fast/arenix-bench --workload all --iters 50000 --reps 11 --table --explain` (avoids `initial-exec` TLS `dlopen` failures and keeps glibc runs uncontaminated).
+
 ```bash
+# Launch Arenix Studio (frontend + backend + live telemetry) in one command
+./start-arenix.sh
+
 # Catch use-after-reset bugs with debug poisoning + ASan
 cmake -S . -B build-poison -DCMAKE_BUILD_TYPE=Debug -DARENIX_DEBUG_POISON=ON -DARENIX_ENABLE_SANITIZERS=ON
 cmake --build build-poison -j"$(nproc)" && ctest --test-dir build-poison --output-on-failure
@@ -513,7 +523,7 @@ bash scripts/run_studio.sh
 | `utilization_pct` | `used_bytes / total_capacity * 100`. | `>= 50%` (geometric growth leaves headroom). |
 | `padding_pct` | `alignment_padding / used_bytes * 100`. | `< 5%` (group similarly aligned types to lower it). |
 | `growth_events` | Number of extra blocks allocated after `head_`. | `0` in steady state when sized near `peak_bytes`. |
-| `perf` status | Hardware L1d/LLC counters via Linux `perf_event`. | `available` if `perf_event_paranoid <= 2`; `restricted` otherwise. |
+| `perf` status | Hardware L1d/LLC/branch counters via Linux `perf_event_open`. | `available` (`perf_event_paranoid <= 2` or `CAP_PERFMON`/`CAP_SYS_ADMIN`/root); `restricted` otherwise. |
 
 ### Exact Reproduction Commands (Used in `docs/benchmarks.md`)
 

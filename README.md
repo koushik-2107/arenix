@@ -328,7 +328,7 @@ arenix/
 ├── benchmarks/arenix_bench.cpp # Workloads A-G reproducible suite
 ├── bindings/                   # python/arenix.py (ctypes), rust/ (arenix-sys)
 ├── examples/basic_usage.cpp    # Runnable C++20 + telemetry example
-├── tests/region_test.cpp       # 18 unit / SBO / allocator / guard-page / multi-thread / C ABI / security groups
+├── tests/region_test.cpp       # 19 unit / SBO / allocator / guard-page / move / pool / C ABI / security groups
 ├── research/                   # 6-page IEEEtran paper (paper.tex, paper.pdf, paper.md, figures/)
 ├── SOLUTION.md                 # Complete architecture, file-by-file reference & extension roadmap
 ├── studio/
@@ -357,10 +357,12 @@ arenix/
 - **Git & Release**: Initialize Git repository (`git init`) and enable `.github/workflows/ci.yml` when ready.
 
 ### Ecosystem, Safety & Streaming Features (v1.1 + Phase 1 P0)
+- **Phase 2 (P1) Scalability & ABI Parity (`feat/phase-2-scalability`)**: Intrusive `Block` headers (trailing page on `2 MiB`-aligned THP slabs), segregated `oversized_head_`/`oversized_free_` lists, movable `Region` via atomic `uint64_t region_id_`, cross-thread `RegionPool` (`Lease`), `ARENIX_API` + expanded C11 ABI (`create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, `snapshot_events`) mirrored in Python `ctypes` and Rust `arenix-sys`, dynamic telemetry block snapshots (`blocks_total`, `blocks_truncated`, `perf_status`), and cache-line-0 `rollback()` fast-path tuning (`7.2x` vs `malloc`, `1.9x` vs `std::pmr`, `5.2x` vs `jemalloc 5.3.0` on Workload E under `ARENIX_MINIMAL_STATS=ON`). Verified across **19 test groups / 8 CMake build modes**, **real `perf_event_open` counters (`perf_event_paranoid=2`)**, and **real `jemalloc 5.3.0` (`LD_PRELOAD`)** — **6/6 sweep** vs both `jemalloc` and `std::pmr`! See [docs/benchmarks.md §3.G](docs/benchmarks.md).
+- **One-Command Launcher**: `./start-arenix.sh` (forwards to [scripts/run_studio.sh](scripts/run_studio.sh)) builds C++/React/Rust and starts Arenix Studio with live telemetry.
 - **Phase 1 (P0) Core Upgrades (`feat/phase-1-core`)**: Generated single-source-of-truth `arenix/build_config.hpp` (+ sanitizer parity on `arenix_core_shared`), stack/external buffer SBO constructor (`Region(void*, size_t, ...)` using cold `inline_head_`), `O(1)` tail `try_extend()`, `allocate_zeroed()`, overflow-checked `allocate_array<T>()`, true `2 MiB`-aligned `mmap` THP + `release_unused_pages()` (`MADV_DONTNEED`), `ARENIX_DEBUG_GUARD_PAGES` (`PROT_NONE` trailing page trapping 1-byte overflows with `SIGSEGV`), non-virtual `arenix::RegionAllocator<T>`, and opt-in LIFO destructor-tracking `arenix::ScopedRegion`. Verified across **18 test groups / 7 build modes** with zero hot-path regression (see [docs/benchmarks.md §3.F](docs/benchmarks.md)).
 - **Optional CMake Modes**: `ARENIX_ENABLE_HUGEPAGES`, `ARENIX_DEBUG_POISON` (`0xAA`/`0xDD` use-after-reset detector — verified to catch `std::pmr::unordered_map` use-after-reset!), `ARENIX_DEBUG_GUARD_PAGES`, `ARENIX_BUILD_SHARED` (`libarenix_core.so`).
 - **Multi-Core Scaling (`Workload G`)**: `ThreadLocalRegion` reaches **`3,658.5 M allocs/s`** (`3.66B/s`, **`48.8x` vs `malloc`**) across 8 threads under `ARENIX_MINIMAL_STATS=ON`.
-- **Auto-Detected Baselines & Hardware Counters**: Optional `mimalloc`/`jemalloc` via `PkgConfig` (absent on test host, honestly skipped) + Linux `perf_event_open` helper (`restricted` when `perf_event_paranoid=4`).
+- **Auto-Detected Baselines & Hardware Counters**: `jemalloc 5.3.0` is installed and benchmarked cleanly via `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2` (`mimalloc` absent, honestly skipped). Linux `perf_event_open` counters are **unlocked** (`perf_event_paranoid=2`) and report live L1d/LLC/branch misses.
 - **FFI & Packaging**: `pkg-config` (`cmake/arenix.pc.in`), Python `ctypes` wrapper ([bindings/python/arenix.py](bindings/python/arenix.py)), safe Rust FFI wrapper ([bindings/rust/](bindings/rust/)), and OS telemetry seam ([studio/src/os_mem.rs](studio/src/os_mem.rs)).
 - **Real-Time Studio**: Authenticated multi-line SSE (`GET /api/stream`, auto-fallback to polling), paper table export (`POST /api/bench/export` for CSV / Markdown / LaTeX), `Ctrl+K` Command Palette, Paper Mode comparison toggle, Workload G scaling chart, `p50/p95/p99` readout, loading skeletons, slab flashes, and `prefers-reduced-motion` support.
 

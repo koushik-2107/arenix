@@ -114,14 +114,23 @@ void test_growth_policies_and_oversized() {
     ARENIX_CHECK(big != nullptr && is_aligned(big, 64));
     ARENIX_CHECK(geo.stats().oversized_blocks == 1);
 
-    // Next regular allocation still obeys max_block_size (512), not 4096 * 2.
+    // Next regular allocation still obeys max_block_size (512), not 4096 * 2,
+    // and segregated oversized slabs are emitted after regular blocks.
     ARENIX_CHECK(geo.allocate(64, 16) != nullptr);
     std::array<arenix::BlockSnapshot, 16> blocks{};
     const std::size_t n = geo.snapshot_blocks(blocks.data(), blocks.size());
-    ARENIX_CHECK(n >= 3);
-    ARENIX_CHECK(blocks[1].is_oversized);
-    ARENIX_CHECK(!blocks[2].is_oversized);
-    ARENIX_CHECK(blocks[2].capacity <= 512);
+    ARENIX_CHECK(n >= 2);
+    ARENIX_CHECK(!blocks[0].is_oversized);
+    ARENIX_CHECK(blocks[0].capacity <= 512);
+    bool found_oversized = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (blocks[i].is_oversized) {
+            found_oversized = true;
+        } else {
+            ARENIX_CHECK(blocks[i].capacity <= 512);
+        }
+    }
+    ARENIX_CHECK(found_oversized);
     ARENIX_CHECK(*first == 0xDEADBEEF);
 }
 
@@ -249,6 +258,20 @@ void test_telemetry_and_security() {
 
     ::unlink(link.c_str());
     ::unlink(snap.c_str());
+
+    // Dynamic telemetry: >64 blocks must NOT truncate silently.
+    arenix::Region many(64, arenix::GrowthPolicy::Fixed);
+    for (int i = 0; i < 70; ++i) {
+        ARENIX_CHECK(many.allocate(64, 64) != nullptr);
+    }
+    ARENIX_CHECK(many.stats().active_blocks >= 70);
+    const std::string many_snap = dir + "/arenix_many_" + std::to_string(::getpid()) + ".json";
+    ARENIX_CHECK(arenix::write_telemetry_snapshot(many, many_snap, meta));
+    std::ifstream min(many_snap);
+    std::string mbody((std::istreambuf_iterator<char>(min)), std::istreambuf_iterator<char>());
+    ARENIX_CHECK(mbody.find("\"blocks_truncated\": false") != std::string::npos);
+    ARENIX_CHECK(mbody.find("\"index\": 69") != std::string::npos);
+    ::unlink(many_snap.c_str());
 }
 
 void test_stress_invariants() {
@@ -359,12 +382,14 @@ void test_c_abi() {
     arenix_region_reset(nullptr);
     arenix_region_destroy(nullptr);
 
-    arenix_region_t* reg = arenix_region_create(256, ARENIX_GROWTH_GEOMETRIC_2X, 4096);
+    arenix_region_t* reg = arenix_region_create_ex(
+        256, ARENIX_GROWTH_GEOMETRIC_2X, 4096, ARENIX_RESET_RELEASE_EXTRA_BLOCKS);
     ARENIX_CHECK(reg != nullptr);
 
-    auto* x = static_cast<std::uint32_t*>(arenix_region_alloc(reg, sizeof(std::uint32_t), 0));
-    ARENIX_CHECK(x != nullptr);
+    auto* x = static_cast<std::uint32_t*>(arenix_region_alloc_zeroed(reg, sizeof(std::uint32_t), 0));
+    ARENIX_CHECK(x != nullptr && *x == 0U);
     *x = 0xCAFEBABEU;
+    ARENIX_CHECK(arenix_region_try_extend(reg, x, sizeof(std::uint32_t), 16) == 1);
 
     arenix_checkpoint_t cp{};
     ARENIX_CHECK(arenix_region_checkpoint(reg, &cp) == 1);
@@ -373,6 +398,11 @@ void test_c_abi() {
     ARENIX_CHECK(arenix_region_rollback(reg, &cp) == 1);
     ARENIX_CHECK(*x == 0xCAFEBABEU);
 
+    arenix_block_snapshot_t blks[8]{};
+    ARENIX_CHECK(arenix_region_snapshot_blocks(reg, blks, 8) >= 1);
+    arenix_event_t evs[8]{};
+    ARENIX_CHECK(arenix_region_snapshot_events(reg, evs, 8) >= 1);
+
     arenix_stats_t st{};
     ARENIX_CHECK(arenix_region_stats(reg, &st) == 1);
     ARENIX_CHECK(arenix_region_stats(nullptr, &st) == 0);
@@ -380,6 +410,7 @@ void test_c_abi() {
     ARENIX_CHECK(st.used_bytes + st.remaining_bytes == st.total_capacity);
 
     arenix_region_reset(reg);
+    ARENIX_CHECK(arenix_region_stats(reg, &st) == 1 && st.active_blocks == 1);
     ARENIX_CHECK(arenix_region_rollback(reg, &cp) == 0);
     arenix_region_destroy(reg);
 }
@@ -393,16 +424,32 @@ void test_hot_path_and_oversized_reuse_invariants() {
     ARENIX_CHECK(snaps[0].offset == r.stats().used_bytes);
     ARENIX_CHECK(r.stats().peak_bytes >= r.stats().used_bytes);
 
-    // Force an oversized block, reset (retain), then verify a small allocation skips the oversized slab.
+    // Force an oversized block, reset (retain), then verify a small allocation stays in regular
+    // blocks while the retained oversized slab remains unused on oversized_free_.
+    const auto cp_before_big = r.checkpoint();
     ARENIX_CHECK(r.allocate(4096, 64) != nullptr);
+    ARENIX_CHECK(r.stats().oversized_blocks == 1);
+    // Rollback across oversized block recycles it onto oversized_free_.
+    ARENIX_CHECK(r.rollback(cp_before_big));
+    ARENIX_CHECK(r.allocate(4096, 64) != nullptr); // must reuse free oversized slab (still 1)
     ARENIX_CHECK(r.stats().oversized_blocks == 1);
     r.reset();
     ARENIX_CHECK(r.allocate(120, 16) != nullptr); // fills head_
-    ARENIX_CHECK(r.allocate(32, 16) != nullptr);  // must NOT occupy retained 4096 B oversized block
+    ARENIX_CHECK(r.allocate(32, 16) != nullptr);  // goes to new regular slab, NOT oversized
     const std::size_t n = r.snapshot_blocks(snaps.data(), snaps.size());
     ARENIX_CHECK(n >= 3);
-    ARENIX_CHECK(snaps[1].is_oversized && snaps[1].offset == 0);
-    ARENIX_CHECK(!snaps[2].is_oversized && snaps[2].offset >= 32);
+    bool saw_empty_oversized = false;
+    bool saw_second_regular = false;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (snaps[i].is_oversized) {
+            ARENIX_CHECK(snaps[i].offset == 0);
+            saw_empty_oversized = true;
+        } else if (i > 0) {
+            ARENIX_CHECK(snaps[i].offset >= 32);
+            saw_second_regular = true;
+        }
+    }
+    ARENIX_CHECK(saw_empty_oversized && saw_second_regular);
 
     // Same-block O(1) rollback accuracy.
     const auto cp = r.checkpoint();
@@ -586,6 +633,54 @@ void test_mmap_hugepages_and_guard_pages() {
 #endif
 }
 
+void test_movable_region_and_pool() {
+    auto make_region = []() -> arenix::Region {
+        arenix::Region r(256, arenix::GrowthPolicy::Geometric2x);
+        (void)r.construct<int>(12345);
+        return r;
+    };
+    arenix::Region moved = make_region();
+    ARENIX_CHECK(moved.is_valid() && moved.id() > 0);
+    const std::uint64_t orig_id = moved.id();
+    const auto cp = moved.checkpoint();
+    ARENIX_CHECK(moved.allocate(128, 16) != nullptr);
+
+    arenix::Region moved2(std::move(moved));
+    ARENIX_CHECK(!moved.is_valid() && moved2.is_valid() && moved2.id() == orig_id);
+    // Checkpoint taken before move still rolls back cleanly after move!
+    ARENIX_CHECK(moved2.rollback(cp));
+
+    // Move an external SBO region preserving inline_head_ fixup.
+    alignas(64) std::byte sbo_buf[256];
+    arenix::Region sbo1(sbo_buf, sizeof(sbo_buf), arenix::GrowthPolicy::None);
+    auto* sp = sbo1.construct<int>(77);
+    ARENIX_CHECK(sp != nullptr);
+    arenix::Region sbo2(std::move(sbo1));
+    ARENIX_CHECK(!sbo1.is_valid() && sbo2.is_valid());
+    sbo2.reset();
+    ARENIX_CHECK(sbo2.stats().used_bytes == 0);
+
+    // Cross-thread RegionPool with RAII Lease and max_pooled cap.
+    arenix::RegionPool pool(1024, arenix::GrowthPolicy::Geometric2x, 4096,
+                            arenix::ResetPolicy::ReleaseExtraBlocks, 2);
+    std::atomic<int> ok{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&pool, &ok]() {
+            auto lease = pool.acquire_scoped();
+            void* p = lease->allocate(128, 16);
+            if (p != nullptr) {
+                ok.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    for (auto& th : threads) {
+        th.join();
+    }
+    ARENIX_CHECK(ok.load() == 4);
+    ARENIX_CHECK(pool.pooled_count() <= 2);
+}
+
 }  // namespace
 
 int main() {
@@ -607,6 +702,7 @@ int main() {
     test_try_extend_zeroed_and_array();
     test_region_allocator_and_scoped_region();
     test_mmap_hugepages_and_guard_pages();
-    std::cout << "All 18 Arenix test groups passed.\n";
+    test_movable_region_and_pool();
+    std::cout << "All 19 Arenix test groups passed.\n";
     return 0;
 }

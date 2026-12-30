@@ -1,5 +1,7 @@
+#include "arenix/perf.hpp"
 #include "arenix/telemetry.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -10,6 +12,7 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace arenix {
 
@@ -114,8 +117,10 @@ bool write_telemetry_snapshot(const Region& region,
     }
 
     const Stats s = region.stats();
-    std::array<BlockSnapshot, 64> blocks{};
+    const std::size_t expected_blocks = std::max<std::size_t>(s.active_blocks, 1);
+    std::vector<BlockSnapshot> blocks(expected_blocks);
     const std::size_t block_count = region.snapshot_blocks(blocks.data(), blocks.size());
+    const std::string perf_status = detect_perf_status();
 
     std::array<RegionEvent, Region::kMaxEvents> events{};
     const std::size_t event_count = region.snapshot_events(events.data(), events.size());
@@ -134,6 +139,9 @@ bool write_telemetry_snapshot(const Region& region,
         << "  \"workload\": \"" << json_escape(meta.workload) << "\",\n"
         << "  \"growth_policy\": \"" << to_string(region.policy()) << "\",\n"
         << "  \"reset_policy\": \"" << to_string(region.reset_policy()) << "\",\n"
+        << "  \"perf_status\": \"" << json_escape(perf_status) << "\",\n"
+        << "  \"blocks_total\": " << s.active_blocks << ",\n"
+        << "  \"blocks_truncated\": " << (block_count < s.active_blocks ? "true" : "false") << ",\n"
         << "  \"stats\": {\n"
         << "    \"initial_capacity\": " << s.initial_capacity << ",\n"
         << "    \"total_capacity\": " << s.total_capacity << ",\n"
