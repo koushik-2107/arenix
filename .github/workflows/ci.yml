@@ -4,83 +4,62 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  cpp-matrix:
-    name: C++20 (${{ matrix.compiler }} - ${{ matrix.mode }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - compiler: g++
-            mode: Release
-            sanitizers: "OFF"
-            minimal_stats: "OFF"
-            extra_flags: ""
-          - compiler: g++
-            mode: Release-MinimalStats
-            sanitizers: "OFF"
-            minimal_stats: "ON"
-            extra_flags: ""
-          - compiler: g++
-            mode: Debug-ASan-UBSan
-            sanitizers: "ON"
-            minimal_stats: "OFF"
-            extra_flags: "-DARENIX_BUILD_SHARED=ON"
-          - compiler: g++
-            mode: Debug-Poison-ASan
-            sanitizers: "ON"
-            minimal_stats: "OFF"
-            extra_flags: "-DARENIX_DEBUG_POISON=ON"
-          - compiler: g++
-            mode: Release-Hugepages
-            sanitizers: "OFF"
-            minimal_stats: "OFF"
-            extra_flags: "-DARENIX_ENABLE_HUGEPAGES=ON"
-          - compiler: g++
-            mode: Release-Hugepages-Poison
-            sanitizers: "OFF"
-            minimal_stats: "OFF"
-            extra_flags: "-DARENIX_ENABLE_HUGEPAGES=ON -DARENIX_DEBUG_POISON=ON"
-          - compiler: g++
-            mode: Release-GuardPages
-            sanitizers: "OFF"
-            minimal_stats: "OFF"
-            extra_flags: "-DARENIX_DEBUG_GUARD_PAGES=ON"
-          - compiler: clang++
-            mode: Release
-            sanitizers: "OFF"
-            minimal_stats: "OFF"
-            extra_flags: ""
-          - compiler: clang++
-            mode: Debug-ASan-UBSan
-            sanitizers: "ON"
-            minimal_stats: "OFF"
-            extra_flags: ""
+  cpp-gcc:
+    name: C++20 (g++ full matrix + jemalloc smoke)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Configure
-        run: >
-          cmake -S . -B build
-          -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
-          -DCMAKE_BUILD_TYPE=${{ matrix.sanitizers == 'ON' && 'Debug' || 'Release' }}
-          -DARENIX_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
-          -DARENIX_MINIMAL_STATS=${{ matrix.minimal_stats }}
-          ${{ matrix.extra_flags }}
-      - name: Build
-        run: cmake --build build -j"$(nproc)"
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
-      - name: Optional jemalloc LD_PRELOAD bench smoke
-        if: matrix.compiler == 'g++' && matrix.mode == 'Release-MinimalStats'
+      - name: Install optional jemalloc baseline
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc-dev pkg-config
+      - name: Build & test all 7 GCC modes
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libjemalloc-dev pkg-config
+          set -euo pipefail
+          run_mode() {
+            local name="$1"; shift
+            echo "=== GCC: ${name} ==="
+            rm -rf build
+            cmake -S . -B build -DCMAKE_CXX_COMPILER=g++ "$@"
+            cmake --build build -j"$(nproc)"
+            ctest --test-dir build --output-on-failure
+          }
+          run_mode "Release"                  -DCMAKE_BUILD_TYPE=Release
+          run_mode "Release-MinimalStats"     -DCMAKE_BUILD_TYPE=Release -DARENIX_MINIMAL_STATS=ON
           LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 ./build/arenix-bench --workload a --iters 10000 --reps 3 --table
+          run_mode "Debug-ASan-UBSan-Shared"  -DCMAKE_BUILD_TYPE=Debug   -DARENIX_ENABLE_SANITIZERS=ON -DARENIX_BUILD_SHARED=ON
+          run_mode "Debug-Poison-ASan"        -DCMAKE_BUILD_TYPE=Debug   -DARENIX_ENABLE_SANITIZERS=ON -DARENIX_DEBUG_POISON=ON
+          run_mode "Release-Hugepages"        -DCMAKE_BUILD_TYPE=Release -DARENIX_ENABLE_HUGEPAGES=ON
+          run_mode "Release-Hugepages-Poison" -DCMAKE_BUILD_TYPE=Release -DARENIX_ENABLE_HUGEPAGES=ON -DARENIX_DEBUG_POISON=ON
+          run_mode "Release-GuardPages"       -DCMAKE_BUILD_TYPE=Release -DARENIX_DEBUG_GUARD_PAGES=ON
+
+  cpp-clang:
+    name: C++20 (clang++ Release + ASan/UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & test Clang modes
+        run: |
+          set -euo pipefail
+          for cfg in "Release:-DCMAKE_BUILD_TYPE=Release" "Debug-ASan-UBSan:-DCMAKE_BUILD_TYPE=Debug -DARENIX_ENABLE_SANITIZERS=ON"; do
+            name="${cfg%%:*}"
+            flags="${cfg#*:}"
+            echo "=== Clang: ${name} ==="
+            rm -rf build
+            # shellcheck disable=SC2086
+            cmake -S . -B build -DCMAKE_CXX_COMPILER=clang++ ${flags}
+            cmake --build build -j"$(nproc)"
+            ctest --test-dir build --output-on-failure
+          done
 
   package-consumer:
     name: CMake Install & find_package Consumer
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Run package smoke test (C++20 + C11 + pkg-config + Python ctypes)
@@ -94,7 +73,7 @@ jobs:
 
   rust-studio:
     name: React + Tailwind & Rust Arenix Studio
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -112,7 +91,7 @@ jobs:
 
   docker-build:
     name: Docker Multi-Stage Build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build arenix image
