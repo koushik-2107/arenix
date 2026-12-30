@@ -127,7 +127,7 @@ public:
     }
 
     bool rollback(const ScopedCheckpoint& scp) noexcept {
-        if (scp.cp.owner != region_ || scp.cp.reset_epoch != region_->reset_epoch() ||
+        if (scp.cp.owner_id != region_->id() || scp.cp.reset_epoch != region_->reset_epoch() ||
             !scp.cp.block) {
             return false;
         }

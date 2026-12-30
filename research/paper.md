@@ -22,7 +22,7 @@ General-purpose heap allocators optimize for arbitrary object lifetimes at the c
 5. Lock-free `alignas(64)` per-thread arenas (`ThreadLocalRegion`) and a portable C11 ABI with Python `ctypes` and Rust FFI wrappers.
 6. A hardened, loopback-only real-time telemetry console (**Arenix Studio**) powered by a zero-dependency Rust server streaming Server-Sent Events (SSE).
 
-On a **13th Gen Intel Core i7-13620H** running Linux `6.8.0-138-generic` (GCC `13.3.0`, C++20 `Release`), incremental refactoring cut allocation latency by **`9.4%–58.1%`** in Default full-telemetry mode and **`32.1%–65.5%`** in `ARENIX_MINIMAL_STATS=ON`. Under `ARENIX_MINIMAL_STATS=ON`, Arenix outperforms `std::pmr::monotonic_buffer_resource` on **6/6 single-threaded workloads (`1.75x–4.86x` faster; `0.60–1.80 ns/op`)** and `glibc malloc+free` by **`6.7x–26.9x`**. On multi-threaded Workload G, `ThreadLocalRegion` reaches **`3,658.5 M allocs/s` (3.66B/s)** at 8 threads — **`48.8x`** faster than `malloc+free`. Additionally, `ARENIX_DEBUG_POISON=ON` caught a genuine `std::pmr::unordered_map` use-after-reset defect during testing, validating its practical safety value. We disclose all limitations honestly, including host-restricted hardware `perf` counters (`perf_event_paranoid=4`) and absent `mimalloc`/`jemalloc` baselines.
+On a **13th Gen Intel Core i7-13620H** running Linux `6.8.0-138-generic` (GCC `13.3.0`, C++20 `Release`), incremental refactoring cut allocation latency by **`9.4%–58.1%`** in Default full-telemetry mode and **`32.1%–65.5%`** in `ARENIX_MINIMAL_STATS=ON`. Under `ARENIX_MINIMAL_STATS=ON`, Arenix outperforms `std::pmr::monotonic_buffer_resource` on **6/6 single-threaded workloads (`1.75x–4.86x` faster; `0.60–1.80 ns/op`)** and `glibc malloc+free` by **`6.7x–26.9x`**; in Phase 2 (unlocked `perf_event_paranoid=2` and `LD_PRELOAD` **`jemalloc 5.3.0`**), it likewise sweeps **6/6** against both `jemalloc` (**`5.2x–18.5x`**) and `jemalloc`-backed `std::pmr` (**`1.2x–1.8x`**) with `0` L1d/LLC misses on steady-state B/D/E. On multi-threaded Workload G, `ThreadLocalRegion` reaches **`3,658.5 M allocs/s` (3.66B/s)** at 8 threads — **`48.8x`** faster than `malloc+free`. Additionally, `ARENIX_DEBUG_POISON=ON` caught a genuine `std::pmr::unordered_map` use-after-reset defect during testing. Only `mimalloc` remains absent on the test host and is honestly skipped.
 
 **Keywords:** region-based memory management, arena allocator, bump pointer, cache locality, C++20, `std::pmr`, lock-free multi-core scaling, telemetry, reproducibility.
 
@@ -116,6 +116,7 @@ Checkpoints store `(owner, block, offset, used_bytes, alignment_padding, reset_e
 - **`ARENIX_DEBUG_POISON` (`OFF` default):** Fills fresh slabs with `0xAA` and bytes reclaimed via `reset()`/`rollback()` with `0xDD` to catch uninitialized reads and use-after-reset errors immediately.
 - **`ARENIX_DEBUG_GUARD_PAGES` (`OFF` default):** Backs slabs with `mmap` + trailing `PROT_NONE` guard page so 1-byte overflows trap immediately with `SIGSEGV`.
 - **Phase 1 (P0) Core APIs:** Generated `arenix/build_config.hpp`, zero-heap SBO external-buffer constructor (cold `inline_head_`), `O(1)` tail `try_extend()`, `allocate_zeroed()`, overflow-checked `allocate_array<T>()`, non-virtual `RegionAllocator<T>`, and opt-in LIFO `ScopedRegion`.
+- **Phase 2 (P1) Scalability & ABI Parity:** Intrusive `64 B` `Block` headers (trailing page on `2 MiB` THP slabs), segregated `oversized_head_`/`oversized_free_` lists, movable `Region` via cache-line-0 `uint64_t region_id_`, inlined `sync_current()`/`set_current()` + zero-call same-block `rollback()`, cross-thread `RegionPool`, dynamic telemetry snapshots (`blocks_total`, `blocks_truncated`, `perf_status`), and expanded `ARENIX_API` C11/Python/Rust FFI parity.
 
 ---
 
@@ -128,7 +129,7 @@ Arenix Studio deploys in a 4-stage hardened Docker image (`arenix:1.0.0`, non-ro
 2. Rust `250 ms` TTL status cache (`0.72 ms MISS` → `0.00 ms HIT`).
 3. HTTP FNV-1a `ETag` / `304 Not Modified` (`0 B` body) with `Cache-Control: no-cache` on JS/CSS so rebuilds never serve stale unhashed bundles.
 4. Docker RAM `tmpfs` benchmark cache (`TMPFS-HIT` in `0.03 ms`).
-5. Optional Linux `perf_event_open` counters (`restricted` on `perf_event_paranoid=4`).
+5. Optional Linux `perf_event_open` counters (`available` at `perf_event_paranoid <= 2` or `CAP_PERFMON`; unlocked in Phase 2).
 
 **Multi-line SSE Framing Fix:** Live verification caught that pretty-printed JSON snapshots contain literal newlines that truncate single-line SSE `data:` frames in browser `EventSource` clients. Prefixing every line with `data: ` makes `/api/stream` fully WHATWG SSE compliant.
 
@@ -146,7 +147,7 @@ Arenix Studio deploys in a 4-stage hardened Docker image (`arenix:1.0.0`, non-ro
 - **Protocol:** `1` warmup + `7` measured repetitions (`iters=50,000`, `capacity=65,536 B`, `policy=geometric2x`), reporting **median** `ns/op` with identical flags and `asm volatile("" : : "r,m"(p) : "memory")` barriers.
 - **Workload E Fairness:** Heap-backed `arenix::Region::checkpoint()`/`rollback()` is compared conservatively against a *stack-backed* `512 B` `std::pmr` scratch buffer.
 - **Workload G:** Atomic start-gate multi-threaded scaling across `1, 2, 4, 8` threads (`50,000` ops/thread, best of 2 timed passes after warmup).
-- **Honest Absences:** `mimalloc` and `jemalloc` are not installed on this host (auto-skipped via CMake `PkgConfig`). Hardware `perf` counters are blocked by `perf_event_paranoid=4`. No numbers are fabricated.
+- **Baselines & Counters:** Initial Tables 7.1–7.3 ran when `perf_event_paranoid` was `4`; Phase 2 unlocked `perf_event_paranoid=2` (live L1d/LLC/branch misses) and `LD_PRELOAD` `jemalloc 5.3.0` (`6/6` sweep). Only `mimalloc` remains absent (skipped honestly).
 
 ---
 
@@ -219,15 +220,14 @@ Default full-telemetry mode also beats `malloc+free` by `3.0x–16.4x` on every 
 
 - **Grouped-lifetime scope:** Arenix does not invoke C++ destructors automatically on `reset()`/`rollback()` and does not replace `malloc`, `jemalloc`, or `mimalloc` for arbitrary individual `free()`.
 - **Hybrid CPU variance:** Intel i7-13620H mixes 6P + 4E cores with dynamic turbo scaling; Workload G reports `>100%` efficiency at 2T/4T (`121%–126%`) relative to 1T without smoothing.
-- **Hardware `perf` blocked:** `perf_event_paranoid=4` prevents unprivileged L1d/LLC/branch miss collection on the test host.
-- **Absent third-party allocators:** `mimalloc` and `jemalloc` are not installed on the test machine (CMake auto-detects them when present).
+- **Hardware `perf` & baselines:** Hardware `perf` requires `perf_event_paranoid <= 2` or `CAP_PERFMON` (unlocked in Phase 2). `jemalloc 5.3.0` is benchmarked cleanly via `LD_PRELOAD`; `mimalloc` remains absent on the test machine.
 - **Platform telemetry:** `arenix_core` is portable C++20/C11; host telemetry targets Linux with macOS/Windows stubs in `studio/src/os_mem.rs`.
 
 ---
 
 ## 10. Conclusion and Reproducibility
 
-Arenix shows that region allocation can achieve sub-nanosecond latency, linear multi-core throughput, strong memory safety checks, and rich live observability in a single zero-dependency toolkit. All 11 CTest cases (18 test groups) pass under GCC 13.3.0 Release, GCC Debug ASan+UBSan+Shared, Clang 18.1.3 Release, `ARENIX_MINIMAL_STATS=ON`, `ARENIX_DEBUG_POISON=ON` + ASan, `ARENIX_ENABLE_HUGEPAGES=ON`, and `ARENIX_DEBUG_GUARD_PAGES=ON`, along with `find_package`, `pkg-config`, Python `ctypes`, Rust FFI, and Rust Studio (`5/5`) tests.
+Arenix shows that region allocation can achieve sub-nanosecond latency, linear multi-core throughput, strong memory safety checks, and rich live observability in a single zero-dependency toolkit. In Phase 2 (unlocked `perf_event_paranoid=2`, `LD_PRELOAD` `jemalloc 5.3.0`), `ARENIX_MINIMAL_STATS=ON` also sweeps **6/6** vs `jemalloc` (**`5.2x–18.5x`**) and `jemalloc`-backed `std::pmr` (**`1.2x–1.8x`**) with `0` L1d/LLC misses on steady-state B/D/E. All 11 CTest cases (19 test groups) pass across 8 CMake modes (Default, `MinimalStats`, ASan+UBSan+Shared, `Poison`+ASan, `Hugepages`, `Guard Pages` `SIGSEGV`, `Hugepages+Poison`, Clang 18.1.3), along with `find_package`, `pkg-config`, Python `ctypes`, Rust FFI, Docker build, and Rust Studio (`5/5`) tests.
 
 ```bash
 # 1. Default & minimal-stats builds

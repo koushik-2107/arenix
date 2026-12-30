@@ -243,7 +243,7 @@ General-purpose allocators (`glibc malloc`/`free`) optimize for arbitrary object
 | Docker cgroup v2 limits | `512 MiB` RAM (`mem_limit: 512m`), `1 GiB` RAM+swap (`memswap_limit: 1g`), `2.0` CPUs |
 | Docker RAM `tmpfs` cache | `/tmp/arenix-cache`, `128 MiB`, `noexec,nosuid`, mode `0700` |
 | Directory disk usage | `build/` `1.8M`, `build-san/` `18M`, `studio/target/` `24M`, `studio/frontend/node_modules/` `105M`, `docs/` `2.4M`, `research/` `6.2M` |
-| Automated checks | `11` CTest checks (`18` test groups in `region_test.cpp`) across `7` build modes (Default, `MinimalStats`, ASan+UBSan+Shared, Poison+ASan, Hugepages, Guard Pages `SIGSEGV`, Clang 18) · `5` Rust tests (`cargo test --locked`) |
+| Automated checks | `11` CTest checks (`19` test groups in `region_test.cpp`) across `8` build modes (Default, `MinimalStats`, ASan+UBSan+Shared, Poison+ASan, Hugepages, Guard Pages `SIGSEGV`, Hugepages+Poison, Clang 18) · `5` Rust tests (`cargo test --locked`) · Python `ctypes` & Rust `arenix-sys` FFI smoke · Docker multi-stage build |
 | `research/paper.pdf` | `6` balanced IEEE conference pages (`IEEEtran`), `3.2 MB`, `0` warnings / `0` errors |
 
 ---
@@ -277,7 +277,7 @@ arenix/
 │   └── frontend/{index.html,package.json,package-lock.json,vite.config.js,src/...}
 ├── tests/region_test.cpp
 ├── CMakeLists.txt, Dockerfile, docker-compose.yml, .dockerignore, .gitignore
-└── PRD.md, problem_statement.md, requirements.md, workflow.md, README.md, SOLUTION.md
+└── PRD.md, problem_statement.md, requirements.md, workflow.md, README.md, SOLUTION.md, start-arenix.sh
 ```
 
 ### 6.2 Every File & What Is Inside It
@@ -285,7 +285,7 @@ arenix/
 #### Root Configuration, Specs & Documentation
 | File | Lines | Contents |
 | :--- | ---: | :--- |
-| `CMakeLists.txt` | 225 | C++20 build defining `arenix_core` (+ optional `arenix_core_shared`), `arenix::arenix_core` alias, generated `arenix/build_config.hpp`, compile flags (`ARENIX_ENABLE_SANITIZERS` on static & shared, `ARENIX_MINIMAL_STATS`, `ARENIX_ENABLE_HUGEPAGES`, `ARENIX_DEBUG_POISON`, `ARENIX_DEBUG_GUARD_PAGES`, `ARENIX_BUILD_SHARED`, `ARENIX_BUILD_TESTS`, `ARENIX_BUILD_TOOLS`), optional `mimalloc`/`jemalloc` `PkgConfig` detection, `11` CTest checks, install/export rules, `arenixConfig*.cmake`, and `arenix.pc`. |
+| `CMakeLists.txt` | 224 | C++20 build defining `arenix_core` (+ optional `arenix_core_shared`), `arenix::arenix_core` alias, generated `arenix/build_config.hpp`, compile flags (`ARENIX_ENABLE_SANITIZERS` on static & shared, `ARENIX_MINIMAL_STATS`, `ARENIX_ENABLE_HUGEPAGES`, `ARENIX_DEBUG_POISON`, `ARENIX_DEBUG_GUARD_PAGES`, `ARENIX_BUILD_SHARED`, `ARENIX_BUILD_TESTS`, `ARENIX_BUILD_TOOLS`), optional `mimalloc`/`jemalloc` `PkgConfig` detection (notes clean `LD_PRELOAD` invocation for Ubuntu `libjemalloc.so.2`), `11` CTest checks, install/export rules, `arenixConfig*.cmake`, and `arenix.pc`. |
 | `Dockerfile` | 69 | 4-stage hardened build (`node:22-bookworm-slim` frontend → `debian:bookworm-slim` C++ + `ctest` → `rust:1-bookworm` + `cargo test --locked` → non-root UID `1000` runtime with `HEALTHCHECK` and `STOPSIGNAL SIGTERM`). |
 | `docker-compose.yml` | 69 | Defines `arenix-studio` (`network_mode: "host"`, `512m` RAM, `1g` swap, `2.0` CPUs, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, `128m` `tmpfs`, telemetry bind mount) plus `tools` profile services `arenix-bench` and `arenix-stat` (`network_mode: "none"`). |
 | `.gitignore` | 12 | Ignores `build/`, `build-san/`, `build-clang/`, `studio/target/`, `studio/frontend/node_modules/`, `studio/dist/`, `*.tmp.*`, editor files. |
@@ -296,6 +296,7 @@ arenix/
 | `workflow.md` | 553 | Development, testing, benchmarking, and release workflow specification. |
 | `README.md` | 371 | Primary user-facing overview, real screenshots, journey, benchmarks, quick start, C++/CMake/C11 integration, security & Docker summary. |
 | `SOLUTION.md` | — | This document: complete verified solution reference, file inventory, and advanced extension audit. |
+| `start-arenix.sh` | 5 | Portable root-level thin wrapper forwarding directly to `scripts/run_studio.sh "$@"`. |
 
 #### Agent Rules & CI
 | File | Lines | Contents |
@@ -308,25 +309,25 @@ arenix/
 #### Public C++20 & C11 Headers (`include/arenix/`)
 | File | Lines | Contents |
 | :--- | ---: | :--- |
-| `include/arenix/region.hpp` | 307 | `#include "arenix/build_config.hpp"`, `GrowthPolicy`, `ResetPolicy`, `Stats`, `BlockSnapshot`, `Block` (`is_external`, `is_mmap`, `mmap_base`, `mmap_len`), `Checkpoint`, `EventKind`, `RegionEvent`, `Region` (heap + SBO external-buffer ctors, cold `inline_head_`, inline cache-line-0 `allocate()`, `allocate_zeroed()`, `allocate_array<T>()`, `try_extend()`, `release_unused_pages()`, `construct<T>()`, `reset()`, `reset_epoch()`, `checkpoint()`, `rollback()`, `snapshot_blocks()`, `snapshot_events()`, `stats()`), `to_string()`, and RAII `CheckpointGuard`. |
+| `include/arenix/region.hpp` | 341 | `#include "arenix/build_config.hpp"`, `GrowthPolicy`, `ResetPolicy`, `Stats`, `BlockSnapshot`, `Block` (`is_external`, `is_mmap`, `is_intrusive`, `mmap_base`, `mmap_len`), `Checkpoint` (`owner_id`, `oversized_head`), `EventKind`, `RegionEvent`, movable `Region` (`Region(Region&&)`, `id()`, heap + SBO external-buffer ctors, cold `inline_head_`, cache-line-0 `region_id_` + `oversized_head_`, inline `allocate()`, `sync_current()`, `set_current()`, `allocate_zeroed()`, `allocate_array<T>()`, `try_extend()`, `release_unused_pages()`, `construct<T>()`, `reset()`, `reset_epoch()`, `checkpoint()`, `rollback()`, `snapshot_blocks()`, `snapshot_events()`, `stats()`), `to_string()`, and RAII `CheckpointGuard`. |
 | `include/arenix/allocator.hpp` | 191 | Non-virtual C++20 STL allocator `RegionAllocator<T>` (overflow-checked `allocate()`, no-op `deallocate()`) and opt-in `ScopedRegion` (LIFO intrusive `DestroyNode` unwinding on `rollback()`, `reset()`, and destructor, plus exception-safe `construct_managed<T>()`). |
-| `include/arenix/thread_local.hpp` | 56 | `alignas(64)` `AlignedRegionSlot`, `thread_local_region()`, and `ThreadLocalRegion` convenience handle. |
+| `include/arenix/thread_local.hpp` | 166 | `alignas(64)` `AlignedRegionSlot`, `thread_local_region()`, `ThreadLocalRegion`, and cross-thread `RegionPool` (`acquire()`, `release()`, RAII `Lease` via `acquire_scoped()`, `max_pooled` cap, `pooled_count()`). |
 | `include/arenix/pmr.hpp` | 42 | `RegionResource final : public std::pmr::memory_resource` adapter (no-op `do_deallocate`, throws `std::bad_alloc` on failure). |
-| `include/arenix/arenix_c.h` | 75 | Portable `extern "C"` ABI: opaque `arenix_region_t`, `arenix_growth_policy_t`, `arenix_checkpoint_t`, `arenix_stats_t`, and `create`/`alloc`/`reset`/`checkpoint`/`rollback`/`stats`/`destroy`. |
+| `include/arenix/arenix_c.h` | 130 | `ARENIX_API`-exported `extern "C"` ABI: opaque `arenix_region_t`, `arenix_growth_policy_t`, `arenix_reset_policy_t`, `arenix_checkpoint_t` (`owner_id`, `oversized_head`), `arenix_stats_t`, `arenix_block_snapshot_t`, `arenix_event_t`, and `create`/`create_ex`/`alloc`/`alloc_zeroed`/`try_extend`/`reset`/`checkpoint`/`rollback`/`stats`/`snapshot_blocks`/`snapshot_events`/`destroy`. |
 | `include/arenix/perf.hpp` | 44 | `PerfMetrics`, `PerfCounterGroup` (`start`/`stop`/`read`), and `detect_perf_status()`. |
 | `include/arenix/telemetry.hpp` | 32 | `TelemetryMeta`, `default_telemetry_dir()`, and `write_telemetry_snapshot()`. |
 
 #### Core Implementation (`src/`), CLI, Benchmarks, Examples & Tests
 | File | Lines | Contents |
 | :--- | ---: | :--- |
-| `src/region.cpp` | 729 | `checked_align_up()`, `free_block()` (skips external, `munmap`s mmap, else `operator delete`), `to_string()`, heap & SBO `Region` ctors, `allocate_block()` (`PROT_NONE` guard pages, `2 MiB`-aligned `mmap` THP, `0xAA` poison), `allocate_zeroed()`, `try_extend()`, `release_unused_pages()` (`MADV_DONTNEED`), `allocate_slow()`, `reset()` (`0xDD` poison + `ReleaseExtraBlocks`), `checkpoint()`, `rollback()` (`O(1)` same-block fast path), `snapshot_blocks()`, `snapshot_events()`, lazy `stats()`. |
-| `src/arenix_c.cpp` | 120 | Null-safe, exception-safe (`nothrow`) C11 wrapper struct `arenix_region` delegating to `arenix::Region`. |
-| `src/perf.cpp` | 176 | Reads `/proc/sys/kernel/perf_event_paranoid` + `/proc/self/status` `CapEff` (`CAP_PERFMON`/`CAP_SYS_ADMIN`/root); opens Linux `SYS_perf_event_open` fds for L1d read misses, LLC read misses, and branch misses (reports exact `errno` or `restricted` gracefully when blocked). |
-| `src/telemetry.cpp` | 206 | `json_escape()`, `ensure_private_dir()` (`0700`, UID + non-symlink check), `write_all()`, `default_telemetry_dir()` (`/tmp/arenix-<uid>`), `write_telemetry_snapshot()` (`schema_version: 1`, `stats`, `metrics`, up to `64` `blocks`, up to `32` `events`, `O_NOFOLLOW` mode `0600` temp + `rename()`). |
+| `src/region.cpp` | 956 | `checked_align_up()`, `next_region_id()`, `free_block()` (handles intrusive headers, skips external, `munmap`s mmap, else `operator delete`), `to_string()`, heap/SBO/move `Region` ctors, `allocate_block()` (`PROT_NONE` guard pages, `2 MiB`-aligned `mmap` THP with trailing-page intrusive header, `0xAA` poison), segregated `oversized_head_`/`oversized_free_` lists, `allocate_zeroed()`, `try_extend()`, `release_unused_pages()` (`MADV_DONTNEED`), `allocate_slow()`, `reset()` (`0xDD` poison + `ReleaseExtraBlocks`), `checkpoint()`, `rollback()` (zero-call cache-line-0 `O(1)` fast path), `snapshot_blocks()`, `snapshot_events()`, lazy `stats()`. |
+| `src/arenix_c.cpp` | 201 | Null-safe, exception-safe (`nothrow`) `ARENIX_API` C11 wrapper struct `arenix_region` delegating to `arenix::Region` (including `create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, `snapshot_events`). |
+| `src/perf.cpp` | 176 | Reads `/proc/sys/kernel/perf_event_paranoid` + `/proc/self/status` `CapEff` (`CAP_PERFMON`/`CAP_SYS_ADMIN`/root); opens Linux `SYS_perf_event_open` fds for L1d read misses, LLC read misses, and branch misses (live at `perf_event_paranoid=2` on host; reports exact `errno` or `restricted` gracefully when blocked). |
+| `src/telemetry.cpp` | 214 | `json_escape()`, `ensure_private_dir()` (`0700`, UID + non-symlink check), `write_all()`, `default_telemetry_dir()` (`/tmp/arenix-<uid>`), `write_telemetry_snapshot()` (`schema_version: 1`, `stats`, `metrics`, `perf_status`, dynamic `std::vector<BlockSnapshot>`, `blocks_total`, `blocks_truncated`, up to `32` `events`, `O_NOFOLLOW` mode `0600` temp + `rename()`). |
 | `cli/arenix_stat.cpp` | 600 | `nvidia-smi`-style terminal profiler reusing `arenix::detect_perf_status()`, supporting `--demo`, `--workload mixed\|a`, `--policy none\|fixed\|geometric2x`, `--allocs`, `--capacity`, `--explain`, `--json`, `--watch`, `--interval`, `--frames`, `--quiet`, `--exit-with-parent`, `--from SNAPSHOT.json`, `--publish SNAPSHOT.json`, with strict numeric validation and exit code `2` on invalid input. |
-| `benchmarks/arenix_bench.cpp` | 904 | Reproducible Workloads **A–F** + multi-threaded **G** (`ThreadLocalRegion` vs `malloc`), optional `mimalloc`/`jemalloc` baselines (`ARENIX_HAS_MIMALLOC`, `ARENIX_HAS_JEMALLOC`), `PerfCounterGroup`, median/`p50`/`p95`/`p99`/stddev summaries, `--table`, `--json` (`schema_version: 2`), `--explain`, `--output PATH`. |
+| `benchmarks/arenix_bench.cpp` | 905 | Reproducible Workloads **A–F** + multi-threaded **G** (`ThreadLocalRegion` vs `malloc`), optional `mimalloc`/`jemalloc` baselines (`LD_PRELOAD` for Ubuntu `libjemalloc.so.2`), `PerfCounterGroup`, median/`p50`/`p95`/`p99`/stddev summaries, `--table`, `--json` (`schema_version: 2`), `--explain`, `--output PATH`. |
 | `examples/basic_usage.cpp` | 57 | Minimal C++20 example: `Region`, `construct<Node>`, `checkpoint()`/`rollback()`, `RegionResource` + `std::pmr::vector`, snapshot publish, and `reset()`. |
-| `tests/region_test.cpp` | 612 | `18` self-contained test groups: original `14` + `external_sbo_buffer`, `try_extend_zeroed_and_array`, `region_allocator_and_scoped_region`, and `mmap_hugepages_and_guard_pages` (verifies `2 MiB` alignment + `MADV_DONTNEED` and forked `SIGSEGV` guard-page trap). |
+| `tests/region_test.cpp` | 708 | `19` self-contained test groups: original `14` + `external_sbo_buffer`, `try_extend_zeroed_and_array`, `region_allocator_and_scoped_region`, `mmap_hugepages_and_guard_pages`, and `movable_region_and_pool` (plus `>64`-block dynamic telemetry & expanded C11 ABI checks). |
 
 #### Packaging, Bindings & Scripts
 | File | Lines | Contents |
@@ -334,13 +335,13 @@ arenix/
 | `cmake/arenixConfig.cmake.in` | 5 | Includes `arenixTargets.cmake` for `find_package(arenix CONFIG REQUIRED)`. |
 | `cmake/build_config.hpp.in` | 21 | Template generating `arenix/build_config.hpp` (`#cmakedefine` for `ARENIX_MINIMAL_STATS`, `ARENIX_ENABLE_HUGEPAGES`, `ARENIX_DEBUG_POISON`, `ARENIX_DEBUG_GUARD_PAGES`). |
 | `cmake/arenix.pc.in` | 10 | `pkg-config` template emitting `-L${libdir} -larenix_core -lstdc++` and `-I${includedir}`. |
-| `bindings/python/arenix.py` | 176 | Zero-dependency `ctypes` wrapper (`ArenixCheckpoint`, `ArenixStats`, `_load_library()`, context-managed `ArenixRegion`) plus built-in smoke test. |
+| `bindings/python/arenix.py` | 256 | Zero-dependency `ctypes` wrapper (`ArenixCheckpoint` with `owner_id`/`oversized_head`, `ArenixStats`, `ArenixBlockSnapshot`, `ArenixEvent`, `_load_library()`, context-managed `ArenixRegion` with `create_ex`/`alloc_zeroed`/`try_extend`/`snapshot_blocks`/`snapshot_events`) plus built-in smoke test. |
 | `bindings/rust/Cargo.toml` | 8 | Zero-dependency `arenix-sys` v1.0.0 crate manifest. |
-| `bindings/rust/src/lib.rs` | 127 | Safe Rust wrapper (`GrowthPolicy`, `Checkpoint`, `Stats`, `!Send`/`!Sync` `Region` with `Drop`). |
-| `bindings/rust/examples/smoke.rs` | 17 | Minimal Rust FFI smoke test (`alloc`, `checkpoint`, `rollback`, `stats`, `reset`). |
+| `bindings/rust/src/lib.rs` | 222 | Safe Rust wrapper (`GrowthPolicy`, `ResetPolicy`, `Checkpoint`, `Stats`, `BlockSnapshot`, `RegionEvent`, `!Send`/`!Sync` `Region` with `Drop`, `new_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, `snapshot_events`). |
+| `bindings/rust/examples/smoke.rs` | 31 | Minimal Rust FFI smoke test (`new_ex`, `alloc`, `alloc_zeroed`, `try_extend`, `checkpoint`, `rollback`, `snapshot_blocks`, `stats`, `reset`). |
 | `scripts/run_demo.sh` | 10 | Configures/builds Release and runs `arenix-stat --explain`. |
 | `scripts/run_docker.sh` | 37 | Exports `ARENIX_UID`/`ARENIX_GID`/`ARENIX_TELEMETRY_DIR` (`0700`) and wraps Compose (`build`, `up`, `bench`, `stat`, `status`, `down`). |
-| `scripts/run_studio.sh` | 23 | Builds C++ Release (if missing), builds React frontend, builds Rust monitor, and `exec`s `arenix-studio`. |
+| `scripts/run_studio.sh` | 107 | One-command launcher for frontend + backend + live telemetry: checks `cmake`/`npm`/`cargo`, builds C++ Release (if missing or `--rebuild-cpp`), builds React/Tailwind into `studio/dist/`, compiles Rust release (`--locked`), and launches `arenix-studio --auto-demo` (supports `--no-demo`, `--skip-build`, `--docker`, `--port`/`--bind` passthrough). |
 | `scripts/verify_package.sh` | 77 | Temp-prefix end-to-end test: `ARENIX_BUILD_SHARED=ON` install, `pkg-config`, Python `ctypes`, and downstream CMake `find_package(arenix)` C++20 + C11 consumers. |
 
 #### Arenix Studio Backend & Frontend (`studio/`)
@@ -398,23 +399,15 @@ Below are concrete, prioritized extensions discovered directly by inspecting `in
 5. **[DONE] Non-virtual `RegionAllocator<T>` STL allocator & opt-in LIFO `ScopedRegion`** (`include/arenix/allocator.hpp`).
 6. **[DONE] Hardware guard-page debug mode (`ARENIX_DEBUG_GUARD_PAGES`)** (`PROT_NONE` trailing page trapping 1-byte overflows via `SIGSEGV`).
 
-### P1 — Scalability, Data Structures & ABI Parity
+### P1 — Scalability, Data Structures & ABI Parity (**COMPLETED in Phase 2, `feat/phase-2-scalability`**)
 
-7. **Intrusive `Block` headers & segregated oversized slab reuse (`src/region.cpp`):**
-   - *Gap:* Every slab performs **two** heap allocations (`::operator new(aligned_cap)` + `new Block`), and retained oversized slabs sit mid-chain where small regular requests skip over them forever under `RetainBlocks`.
-   - *Upgrade:* Place the `Block` header inside the slab (or a tiny metadata pool) and store oversized slabs on a separate `oversized_head_` list so regular allocation chains stay compact and cache-hot.
-8. **Movable `Region` with stable `uint64_t region_id_` (`region.hpp`):**
-   - *Gap:* `Region` deletes move constructor/assignment because `Checkpoint::owner` stores raw `this`.
-   - *Upgrade:* Replace `owner` pointer with an atomic monotonic `region_id_` (assigned once on construction) so `Region` becomes cleanly movable for factory returns and `std::vector<Region>`.
-9. **Cross-thread `RegionPool` & configurable `ThreadLocalRegion` (`thread_local.hpp`):**
-   - *Gap:* `thread_local_region(cap, policy)` silently ignores arguments after the first call on a thread, and there is no pool for async/work-stealing tasks that acquire an arena, run across threads, and recycle it.
-   - *Upgrade:* Add a lightweight `RegionPool` (`acquire()`/`release()` with optional `ResetPolicy::ReleaseExtraBlocks` cap) and a debug assertion or helper if `thread_local_region()` is called with conflicting sizes.
-10. **C11 ABI parity + symbol visibility (`arenix_c.h`, `src/arenix_c.cpp`):**
-    - *Gap:* C11/Python/Rust consumers cannot select `ResetPolicy::ReleaseExtraBlocks`, call `try_extend`/`alloc_zeroed`, inspect `BlockSnapshot`/`RegionEvent`, or guarantee clean `-fvisibility=hidden` exports.
-    - *Upgrade:* Add `ARENIX_API` export macros, `arenix_region_create_ex()`, `arenix_region_alloc_zeroed()`, `arenix_region_try_extend()`, and `arenix_region_snapshot_blocks()`/`events()`.
-11. **Dynamic block snapshot export (`src/telemetry.cpp`):**
-    - *Gap:* `write_telemetry_snapshot()` uses a fixed `std::array<BlockSnapshot, 64>`, silently truncating regions with `>64` blocks.
-    - *Upgrade:* Emit `blocks` dynamically (or record `blocks_truncated: true` + total count) and expose `schema_version: 2` with `reset_ns` and optional `perf` fields.
+> **Verified:** All 5 P1 items shipped and passed `11/11` CTest (`19` test groups) across **`8` CMake build modes** (Default Release, `ARENIX_MINIMAL_STATS=ON`, ASan+UBSan+Shared, `ARENIX_DEBUG_POISON=ON`+ASan, `ARENIX_ENABLE_HUGEPAGES=ON`, `ARENIX_DEBUG_GUARD_PAGES=ON`, Hugepages+Poison, Clang 18 Release), `scripts/verify_package.sh` (`pkg-config`, Python `ctypes`, C++20/C11 `find_package`), Rust FFI `arenix-sys` smoke, `cargo test --locked`, and `docker build -t arenix:1.0.0 .`. An initial Workload E regression (`MinimalStats` `0.8x` vs `std::pmr`) was caught, traced to `region_id_` on cache line 1 + 3 out-of-line helper calls, and fixed (inlined `sync_current()`/`set_current()`, cache-line-0 `region_id_` + `oversized_head_`, fast-path `rollback()`), yielding **`7.2x` vs `malloc`, `1.9x` vs `std::pmr`, and `5.2x` vs `jemalloc 5.3.0`** — **6/6 sweep** vs both `jemalloc` and `std::pmr` with live `perf_event_open` counters (`perf_event_paranoid=2`)! See [docs/benchmarks.md §3.G](docs/benchmarks.md).
+
+7. **[DONE] Intrusive `Block` headers & segregated oversized slab reuse (`src/region.cpp`):** Single-allocation `[Block (64 B) | payload]` (trailing page on `2 MiB` THP slabs; separate metadata on `ARENIX_DEBUG_GUARD_PAGES`) and LIFO `oversized_head_`/`oversized_free_` lists.
+8. **[DONE] Movable `Region` with stable `uint64_t region_id_` (`include/arenix/region.hpp`, `src/region.cpp`):** Atomic monotonic `region_id_` inside cache-line 0, `Region(Region&&)` / `operator=(Region&&)` with `inline_head_` self-pointer fixup for external SBO buffers.
+9. **[DONE] Cross-thread `RegionPool` (`include/arenix/thread_local.hpp`):** `acquire()`, `release()`, RAII `Lease` (`acquire_scoped()`), bounded `max_pooled` cap, and `pooled_count()`.
+10. **[DONE] C11 ABI parity + symbol visibility (`include/arenix/arenix_c.h`, `src/arenix_c.cpp`, Python/Rust bindings):** Added `ARENIX_API`, `arenix_reset_policy_t`, `arenix_block_snapshot_t`, `arenix_event_t`, `create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, and `snapshot_events`.
+11. **[DONE] Dynamic block snapshot export (`src/telemetry.cpp`):** Replaced fixed `std::array<BlockSnapshot, 64>` with dynamic `std::vector<BlockSnapshot>`, adding `perf_status`, `blocks_total`, and `blocks_truncated` (backward-compatible `schema_version: 1`).
 
 ### P2 — Hardware Observability, Studio Hardening & Hygiene
 

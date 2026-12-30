@@ -6,7 +6,7 @@
 - **CPU**: 13th Gen Intel(R) Core(TM) i7-13620H
 - **OS**: Linux `6.8.0-138-generic` `x86_64`
 - **Compiler**: GCC `13.3.0` (`-std=c++20`, `Release`)
-- **Hardware `perf`**: Restricted on this host (`perf_event_paranoid=4`; requires `CAP_PERFMON`/root or level `<= 2`). Reported honestly as `restricted`.
+- **Hardware `perf`**: Enabled on this host after unlocking `perf_event_paranoid=2` (and `CAP_PERFMON`/`CAP_SYS_ADMIN`/root supported in `src/perf.cpp`). Section 3.G reports live L1d, LLC, and branch miss counters alongside real `jemalloc 5.3.0` results. *(Sections 3.A–3.F preserve earlier high-clock baseline sessions where `perf_event_paranoid` was `4`.)*
 - **Protocol**: `1` warmup run + `7` measured repetitions per workload (`iters=50,000`, `capacity=65,536 B`, `policy=geometric2x`), reporting the **median** latency per operation (`ns/op`) with identical compiler flags and `asm volatile` optimization barriers across Arenix, `std::pmr::monotonic_buffer_resource`, and `malloc+free`.
 
 ## 2. Workloads (A–F)
@@ -58,8 +58,9 @@ Measured simultaneously across threads with an atomic start gate (`ops_per_threa
 *(Default full-telemetry mode also hits `1,279.4 M allocs/s` at 4 threads — `38.6x` vs `malloc`. Note: `>100%` efficiency at `2T`/`4T` reflects hybrid P/E-core CPU frequency ramp / turbo differences relative to the 1T run; reported transparently without smoothing.)*
 
 ### D. Optional Allocator Baselines & Hardware Counters
-- **`mimalloc` / `jemalloc`**: Auto-detected via CMake `PkgConfig` (`ARENIX_HAS_MIMALLOC`, `ARENIX_HAS_JEMALLOC`). Both are **absent** on this host and cleanly skipped (never fabricated).
-- **Linux `perf_event_open`**: Optional `PerfCounterGroup` reads L1d, LLC, and branch misses when permitted (`perf_event_paranoid <= 2` or `CAP_PERFMON`); blocked on this host by `perf_event_paranoid=4`.
+- **`jemalloc` (`5.3.0`)**: Installed on host and detected via CMake `PkgConfig`. Ubuntu's `libjemalloc.so.2` exports unprefixed symbols with `initial-exec` TLS, so `dlopen()` fails; benchmark cleanly via `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 ./build-fast/arenix-bench ...` (see Section 3.G).
+- **`mimalloc`**: Auto-detected via CMake `PkgConfig` (`ARENIX_HAS_MIMALLOC`). **Absent** on this host and cleanly skipped (never fabricated).
+- **Linux `perf_event_open`**: `PerfCounterGroup` reads real L1d, LLC, and branch misses when permitted (`perf_event_paranoid <= 2` or `CAP_PERFMON`/`CAP_SYS_ADMIN`/root). Now **unlocked** (`perf_event_paranoid=2`, see Section 3.G).
 
 ### E. Median `reset()` Latency (`ARENIX_MINIMAL_STATS=ON`)
 - Workloads A–E: **`19.1–54.0 ns`** constant-cost reset (retaining backing blocks).
@@ -87,8 +88,43 @@ Measured back-to-back on the exact same CPU power state immediately before and a
 - **Workload G (`ARENIX_MINIMAL_STATS=ON`, Base → After):** `1T: 279.4 → 332.6 M/s`, `2T: 320.1 → 653.0 M/s`, `4T: 758.6 → 1,037.3 M/s`, `8T: 758.5 → 1,213.5 M/s` (all 4 faster; `21.3x–30.0x` vs `malloc`).
 - **Verdict:** **PASS (Keep Phase 1)** — zero hot-path regression (`Region::allocate()` unchanged; `inline_head_` sits at the cold end of `Region`), all `12/12` raw A–F latencies improved in the paired run, and `ARENIX_MINIMAL_STATS=ON` retains its **6/6** sweep against `std::pmr`.
 
+### G. Phase 2 (P1) — Real `jemalloc 5.3.0`, Live `perf` Counters & Rollback Fast-Path Fix (`feat/phase-2-scalability`)
+Includes intrusive `Block` headers (trailing-page header for `2 MiB`-aligned THP slabs), segregated `oversized_head_`/`oversized_free_` lists, movable `Region` via `uint64_t region_id_`, cross-thread `RegionPool`, expanded C11 ABI (`ARENIX_API`, `create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`/`events`), and dynamic `telemetry.cpp` snapshots.
+
+- **Regression caught & fixed during Phase 2 gate:** Initial Phase 2 runs showed a Workload E (`Checkpoint & Rollback`) regression (`MinimalStats` glibc `3.99 → 4.88 ns`, `0.8x` vs `std::pmr`) caused by `region_id_` landing on cache line 1 (`+0x40`) plus 3 out-of-line calls (`sync_current()` ×2, `set_current()` ×1). Inlining `sync_current()`/`set_current()`, packing `region_id_` + `oversized_head_` into cache-line 0, and bypassing redundant `sync_current()` on the same-block `rollback()` fast path restored and surpassed baseline (`7.2x` vs `malloc`, `1.9x` vs `std::pmr`, `5.2x` vs `jemalloc`).
+
+Measured after the fix (`50,000` iters, `11` reps, GCC `13.3.0` Release, `perf_event_paranoid=2`, lower-clock session — compare ratios directly):
+
+| Config | ID | `ARX` (ns) | Baseline Alloc (ns) | `std::pmr` (ns) | vs Base | vs `pmr` | `p95` (ns) | `L1d`/`LLC`/`br` misses |
+| :--- | :- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| Default (glibc) | A | `7.06` | `98.04` | `13.94` | `13.9x` | `2.0x` | `7.64` | `9 / 1 / 9` |
+| Default (glibc) | B | `6.30` | `37.81` | `6.23` | `6.0x` | `1.0x` | `6.46` | `0 / 0 / 0` |
+| Default (glibc) | C | `8.59` | `116.24` | `30.91` | `13.5x` | `3.6x` | `9.07` | `9 / 1 / 16` |
+| Default (glibc) | D | `5.21` | `31.69` | `5.22` | `6.1x` | `1.0x` | `5.93` | `0 / 0 / 0` |
+| Default (glibc) | E | `11.41` | `31.12` | `8.44` | `2.7x` | `0.7x` | `12.65` | `0 / 0 / 0` |
+| Default (glibc) | F | `8.72` | `107.29` | `31.16` | `12.3x` | `3.6x` | `9.68` | `39 / 3 / 82` |
+| `MINIMAL_STATS` (glibc) | A | `3.68` | `99.45` | `13.92` | `27.0x` | `3.8x` | `4.02` | `7 / 0 / 14` |
+| `MINIMAL_STATS` (glibc) | B | `2.03` | `38.19` | `5.78` | `18.8x` | `2.8x` | `3.40` | `0 / 0 / 0` |
+| `MINIMAL_STATS` (glibc) | C | `6.15` | `103.00` | `29.87` | `16.7x` | `4.9x` | `6.57` | `9 / 0 / 4` |
+| `MINIMAL_STATS` (glibc) | D | `1.68` | `26.85` | `4.84` | `16.0x` | `2.9x` | `1.88` | `0 / 0 / 0` |
+| `MINIMAL_STATS` (glibc) | E | `3.86` | `27.76` | `7.38` | `7.2x` | `1.9x` | `4.52` | `0 / 0 / 0` |
+| `MINIMAL_STATS` (glibc) | F | `5.15` | `94.30` | `26.02` | `18.3x` | `5.1x` | `6.26` | `40 / 1 / 78` |
+| `MINIMAL_STATS` (`jemalloc 5.3.0`) | A | `3.07` | `37.11` | `5.07` | **`12.1x`** | **`1.7x`** | `4.27` | `0 / 0 / 4` |
+| `MINIMAL_STATS` (`jemalloc 5.3.0`) | B | `1.86` | `33.08` | `3.27` | **`17.8x`** | **`1.8x`** | `2.13` | `0 / 0 / 0` |
+| `MINIMAL_STATS` (`jemalloc 5.3.0`) | C | `5.12` | `41.35` | `6.20` | **`8.1x`** | **`1.2x`** | `6.60` | `2 / 0 / 4` |
+| `MINIMAL_STATS` (`jemalloc 5.3.0`) | D | `1.74` | `32.14` | `3.10` | **`18.5x`** | **`1.8x`** | `1.95` | `0 / 0 / 0` |
+| `MINIMAL_STATS` (`jemalloc 5.3.0`) | E | `3.58` | `18.79` | `5.39` | **`5.2x`** | **`1.5x`** | `4.13` | `0 / 0 / 0` |
+| `MINIMAL_STATS` (`jemalloc 5.3.0`) | F | `4.78` | `40.10` | `6.01` | **`8.4x`** | **`1.3x`** | `5.39` | `46 / 4 / 49` |
+
+- **Workload G (`ARENIX_MINIMAL_STATS=ON`, Phase 2 post-fix):**
+  - vs `glibc malloc`: `1T: 291.5/12.8 (22.8x)`, `2T: 588.1/21.4 (100.9%, 27.4x)`, `4T: 1,070.0/38.8 (91.8%, 27.6x)`, `8T: 1,349.1/63.1 (57.9%, 21.4x)`.
+  - vs `jemalloc 5.3.0`: `1T: 321.6/18.1 (17.8x)`, `2T: 797.5/29.1 (124.0%, 27.4x)`, `4T: 916.8/71.3 (71.3%, 12.9x)`, `8T: 1,029.6/103.8 (40.0%, 9.9x)`.
+- **Note on `std::pmr` under `LD_PRELOAD=libjemalloc.so.2`:** `std::pmr::monotonic_buffer_resource` improves sharply (`13.92 → 5.07 ns` on A) because its upstream `new`/`delete` now hits `jemalloc`, yet Arenix `ARENIX_MINIMAL_STATS=ON` still achieves a **6/6 sweep** against both `jemalloc 5.3.0` and `jemalloc`-backed `std::pmr`.
+- **Verdict:** **PASS (Keep Phase 2)** — zero regression on A–G, Workload E dramatically improved (`5.0x → 7.2x` vs `malloc`, `1.3x → 1.9x` vs `std::pmr` under `MinimalStats`), `8/8` CMake build modes pass `11/11` CTest (`19` test groups).
+
 ## 4. Honest Caveats for Paper Reporting
-- Hardware CPU cache-miss counters (`perf`) are blocked by `perf_event_paranoid=4` on the test host and are not fabricated.
+- Hardware CPU cache-miss counters (`perf_event_open`) are **unlocked** (`perf_event_paranoid=2`) in Section 3.G (`0` L1d/LLC/branch misses on steady-state B/D/E; `39–46` L1d misses on growing WL-F); earlier Sections 3.A–3.F ran when `perf_event_paranoid` was `4`.
+- `mimalloc` remains absent on the test host and is honestly skipped (never fabricated). `jemalloc 5.3.0` is measured via `LD_PRELOAD`.
 - In `ARENIX_MINIMAL_STATS=ON`, `alignment_padding`, `allocation_requests`, `successful_allocations`, and fast-path `Checkpoint`/`Rollback` ring-buffer events are omitted; `used_bytes`, `remaining_bytes`, and `peak_bytes` remain exact when queried.
 - Results are hardware-, compiler-, and workload-dependent; Arenix is designed for grouped-lifetime workloads and does not replace general-purpose allocators when arbitrary individual `free()` is required.
 - Note that Workload E compares heap-backed `arenix::Region::checkpoint()`/`rollback()` against a **stack-backed** `std::pmr::monotonic_buffer_resource` scratch buffer (`512 B`), which is conservative against Arenix — yet Arenix still beats it by `1.75x` (`1.39 ns` vs `2.43 ns`) in `ARENIX_MINIMAL_STATS=ON`.

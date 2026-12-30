@@ -101,8 +101,7 @@ if(ARENIX_BUILD_TOOLS)
         target_compile_definitions(arenix-bench PRIVATE ARENIX_HAS_MIMALLOC)
     endif()
     if(ARENIX_JEMALLOC_FOUND)
-        target_link_libraries(arenix-bench PRIVATE PkgConfig::ARENIX_JEMALLOC)
-        target_compile_definitions(arenix-bench PRIVATE ARENIX_HAS_JEMALLOC)
+        message(STATUS "  -> Benchmark jemalloc cleanly via LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2 (avoids glibc interposition)")
     endif()
     target_compile_options(arenix-bench PRIVATE
         -Wall -Wextra -Wpedantic -Wshadow

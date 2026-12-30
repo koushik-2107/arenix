@@ -58,14 +58,16 @@ struct Block {
     bool is_oversized = false;
     bool is_external = false;
     bool is_mmap = false;
+    bool is_intrusive = false;
     void* mmap_base = nullptr;
     std::size_t mmap_len = 0;
     Block* next = nullptr;
 };
 
 struct Checkpoint {
-    const void* owner = nullptr;
+    std::uint64_t owner_id = 0;
     Block* block = nullptr;
+    Block* oversized_head = nullptr;
     std::size_t offset = 0;
     std::size_t used_bytes = 0;
     std::size_t alignment_padding = 0;
@@ -119,8 +121,8 @@ public:
 
     Region(const Region&) = delete;
     Region& operator=(const Region&) = delete;
-    Region(Region&&) = delete;
-    Region& operator=(Region&&) = delete;
+    Region(Region&& other) noexcept;
+    Region& operator=(Region&& other) noexcept;
 
     /// Returns true if the initial block was allocated successfully.
     [[nodiscard]] bool is_valid() const noexcept { return head_ != nullptr; }
@@ -217,13 +219,41 @@ public:
     [[nodiscard]] GrowthPolicy policy() const noexcept { return policy_; }
     [[nodiscard]] ResetPolicy reset_policy() const noexcept { return reset_policy_; }
     [[nodiscard]] std::size_t reset_epoch() const noexcept { return reset_epoch_; }
+    [[nodiscard]] std::uint64_t id() const noexcept { return region_id_; }
 
 private:
     void* allocate_slow(std::size_t size, std::size_t alignment) noexcept;
     Block* allocate_block(std::size_t min_capacity, bool is_oversized) noexcept;
     void record_event(EventKind kind, std::size_t bytes) noexcept;
-    void sync_current() noexcept;
-    void set_current(Block* blk) noexcept;
+    void sync_current() noexcept {
+        if (!current_) {
+            return;
+        }
+        const std::size_t off = static_cast<std::size_t>(cur_ - current_->data);
+        current_->offset = off;
+        const std::size_t used = base_used_ + off;
+        stats_.used_bytes = used;
+#ifndef ARENIX_MINIMAL_STATS
+        current_->padding_bytes = stats_.alignment_padding >= base_padding_
+                                      ? (stats_.alignment_padding - base_padding_)
+                                      : 0;
+#endif
+        if (used > stats_.peak_bytes) {
+            stats_.peak_bytes = used;
+        }
+        stats_.remaining_bytes =
+            stats_.total_capacity >= used ? (stats_.total_capacity - used) : 0;
+    }
+    void set_current(Block* blk) noexcept {
+        current_ = blk;
+        if (blk) {
+            cur_ = blk->data + blk->offset;
+            end_ = blk->data + blk->capacity;
+        } else {
+            cur_ = nullptr;
+            end_ = nullptr;
+        }
+    }
     static constexpr bool is_power_of_two(std::size_t v) noexcept {
         return v != 0 && (v & (v - 1)) == 0;
     }
@@ -235,6 +265,10 @@ private:
     Block* current_ = nullptr;
     std::size_t base_used_ = 0;
     std::size_t base_padding_ = 0;
+    // Cold metadata & segregated oversized lists (never touched on inline fast path).
+    std::uint64_t region_id_ = 0;
+    Block* oversized_head_ = nullptr;
+    Block* oversized_free_ = nullptr;
     GrowthPolicy policy_;
     ResetPolicy reset_policy_;
     std::size_t initial_capacity_;

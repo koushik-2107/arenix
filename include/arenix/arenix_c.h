@@ -4,6 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_WIN32)
+#  define ARENIX_API __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+#  define ARENIX_API __attribute__((visibility("default")))
+#else
+#  define ARENIX_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -16,9 +24,15 @@ typedef enum arenix_growth_policy {
     ARENIX_GROWTH_GEOMETRIC_2X = 2
 } arenix_growth_policy_t;
 
+typedef enum arenix_reset_policy {
+    ARENIX_RESET_RETAIN_BLOCKS = 0,
+    ARENIX_RESET_RELEASE_EXTRA_BLOCKS = 1
+} arenix_reset_policy_t;
+
 typedef struct arenix_checkpoint {
-    const void* owner;
+    uint64_t owner_id;
     void* block;
+    void* oversized_head;
     size_t offset;
     size_t used_bytes;
     size_t alignment_padding;
@@ -44,29 +58,70 @@ typedef struct arenix_stats {
     size_t reset_count;
 } arenix_stats_t;
 
-/* Creates a new Region allocator. Returns NULL on failure. */
-arenix_region_t* arenix_region_create(size_t initial_capacity,
-                                      arenix_growth_policy_t policy,
-                                      size_t max_block_size);
+typedef struct arenix_block_snapshot {
+    size_t index;
+    uintptr_t base_addr;
+    size_t capacity;
+    size_t offset;
+    size_t alignment_padding;
+    int is_current;
+    int is_oversized;
+} arenix_block_snapshot_t;
 
-/* Allocates `size` bytes aligned to `alignment` (power of 2; 0 defaults to max_align_t).
- * Returns NULL on invalid alignment, zero size, overflow, or exhaustion. */
-void* arenix_region_alloc(arenix_region_t* region, size_t size, size_t alignment);
+typedef struct arenix_event {
+    uint64_t seq;
+    uint8_t kind;
+    size_t bytes;
+    size_t blocks;
+} arenix_event_t;
 
-/* Reclaims all allocations in the region (retaining backing blocks). */
-void arenix_region_reset(arenix_region_t* region);
+/* Creates a new Region allocator (RetainBlocks). Returns NULL on failure. */
+ARENIX_API arenix_region_t* arenix_region_create(size_t initial_capacity,
+                                                 arenix_growth_policy_t policy,
+                                                 size_t max_block_size);
+
+/* Creates a new Region allocator with explicit ResetPolicy. Returns NULL on failure. */
+ARENIX_API arenix_region_t* arenix_region_create_ex(size_t initial_capacity,
+                                                    arenix_growth_policy_t policy,
+                                                    size_t max_block_size,
+                                                    arenix_reset_policy_t reset_policy);
+
+/* Allocates `size` bytes aligned to `alignment` (power of 2; 0 defaults to max_align_t). */
+ARENIX_API void* arenix_region_alloc(arenix_region_t* region, size_t size, size_t alignment);
+
+/* Allocates `size` zero-initialized bytes aligned to `alignment` (0 defaults to max_align_t). */
+ARENIX_API void* arenix_region_alloc_zeroed(arenix_region_t* region, size_t size, size_t alignment);
+
+/* Attempts O(1) in-place tail growth of the most recent allocation. Returns 1 on success, 0 else. */
+ARENIX_API int arenix_region_try_extend(arenix_region_t* region,
+                                        void* ptr,
+                                        size_t old_size,
+                                        size_t new_size);
+
+/* Reclaims all allocations in the region according to its ResetPolicy. */
+ARENIX_API void arenix_region_reset(arenix_region_t* region);
 
 /* Saves a checkpoint into `out_cp`. Returns 1 on success, 0 on invalid arguments. */
-int arenix_region_checkpoint(arenix_region_t* region, arenix_checkpoint_t* out_cp);
+ARENIX_API int arenix_region_checkpoint(arenix_region_t* region, arenix_checkpoint_t* out_cp);
 
 /* Rolls back to `cp`. Returns 1 on success, 0 on invalid or stale checkpoint. */
-int arenix_region_rollback(arenix_region_t* region, const arenix_checkpoint_t* cp);
+ARENIX_API int arenix_region_rollback(arenix_region_t* region, const arenix_checkpoint_t* cp);
 
 /* Copies current region stats into `out_stats`. Returns 1 on success, 0 on invalid args. */
-int arenix_region_stats(const arenix_region_t* region, arenix_stats_t* out_stats);
+ARENIX_API int arenix_region_stats(const arenix_region_t* region, arenix_stats_t* out_stats);
 
-/* Destroys a region created by arenix_region_create(). Safe to call with NULL. */
-void arenix_region_destroy(arenix_region_t* region);
+/* Copies up to `max_count` active block snapshots. Returns number copied. */
+ARENIX_API size_t arenix_region_snapshot_blocks(const arenix_region_t* region,
+                                                arenix_block_snapshot_t* out_blocks,
+                                                size_t max_count);
+
+/* Copies up to `max_count` recent lifecycle events. Returns number copied. */
+ARENIX_API size_t arenix_region_snapshot_events(const arenix_region_t* region,
+                                                arenix_event_t* out_events,
+                                                size_t max_count);
+
+/* Destroys a region created by arenix_region_create[_ex](). Safe to call with NULL. */
+ARENIX_API void arenix_region_destroy(arenix_region_t* region);
 
 #ifdef __cplusplus
 }

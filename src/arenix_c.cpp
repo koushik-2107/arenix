@@ -1,15 +1,18 @@
 #include "arenix/arenix_c.h"
 #include "arenix/region.hpp"
 
+#include <algorithm>
 #include <new>
+#include <vector>
 
 struct arenix_region {
     arenix::Region inner;
 
     arenix_region(std::size_t initial_capacity,
                   arenix::GrowthPolicy policy,
-                  std::size_t max_block_size) noexcept
-        : inner(initial_capacity, policy, max_block_size) {}
+                  std::size_t max_block_size,
+                  arenix::ResetPolicy reset_policy) noexcept
+        : inner(initial_capacity, policy, max_block_size, reset_policy) {}
 };
 
 namespace {
@@ -26,17 +29,28 @@ arenix::GrowthPolicy from_c_policy(arenix_growth_policy_t policy) noexcept {
     }
 }
 
+arenix::ResetPolicy from_c_reset_policy(arenix_reset_policy_t policy) noexcept {
+    switch (policy) {
+        case ARENIX_RESET_RELEASE_EXTRA_BLOCKS:
+            return arenix::ResetPolicy::ReleaseExtraBlocks;
+        case ARENIX_RESET_RETAIN_BLOCKS:
+        default:
+            return arenix::ResetPolicy::RetainBlocks;
+    }
+}
+
 }  // namespace
 
 extern "C" {
 
-arenix_region_t* arenix_region_create(size_t initial_capacity,
-                                      arenix_growth_policy_t policy,
-                                      size_t max_block_size) {
+arenix_region_t* arenix_region_create_ex(size_t initial_capacity,
+                                         arenix_growth_policy_t policy,
+                                         size_t max_block_size,
+                                         arenix_reset_policy_t reset_policy) {
     const std::size_t effective_max =
         max_block_size == 0 ? arenix::Region::kDefaultMaxBlock : max_block_size;
-    auto* handle =
-        new (std::nothrow) arenix_region(initial_capacity, from_c_policy(policy), effective_max);
+    auto* handle = new (std::nothrow) arenix_region(
+        initial_capacity, from_c_policy(policy), effective_max, from_c_reset_policy(reset_policy));
     if (!handle || !handle->inner.is_valid()) {
         delete handle;
         return nullptr;
@@ -44,13 +58,37 @@ arenix_region_t* arenix_region_create(size_t initial_capacity,
     return handle;
 }
 
+arenix_region_t* arenix_region_create(size_t initial_capacity,
+                                      arenix_growth_policy_t policy,
+                                      size_t max_block_size) {
+    return arenix_region_create_ex(
+        initial_capacity, policy, max_block_size, ARENIX_RESET_RETAIN_BLOCKS);
+}
+
 void* arenix_region_alloc(arenix_region_t* region, size_t size, size_t alignment) {
     if (!region) {
         return nullptr;
     }
-    const std::size_t eff_align =
-        alignment == 0 ? alignof(std::max_align_t) : alignment;
+    const std::size_t eff_align = alignment == 0 ? alignof(std::max_align_t) : alignment;
     return region->inner.allocate(size, eff_align);
+}
+
+void* arenix_region_alloc_zeroed(arenix_region_t* region, size_t size, size_t alignment) {
+    if (!region) {
+        return nullptr;
+    }
+    const std::size_t eff_align = alignment == 0 ? alignof(std::max_align_t) : alignment;
+    return region->inner.allocate_zeroed(size, eff_align);
+}
+
+int arenix_region_try_extend(arenix_region_t* region,
+                             void* ptr,
+                             size_t old_size,
+                             size_t new_size) {
+    if (!region) {
+        return 0;
+    }
+    return region->inner.try_extend(ptr, old_size, new_size) ? 1 : 0;
 }
 
 void arenix_region_reset(arenix_region_t* region) {
@@ -65,8 +103,9 @@ int arenix_region_checkpoint(arenix_region_t* region, arenix_checkpoint_t* out_c
         return 0;
     }
     const arenix::Checkpoint cp = region->inner.checkpoint();
-    out_cp->owner = cp.owner;
+    out_cp->owner_id = cp.owner_id;
     out_cp->block = cp.block;
+    out_cp->oversized_head = cp.oversized_head;
     out_cp->offset = cp.offset;
     out_cp->used_bytes = cp.used_bytes;
     out_cp->alignment_padding = cp.alignment_padding;
@@ -79,8 +118,9 @@ int arenix_region_rollback(arenix_region_t* region, const arenix_checkpoint_t* c
         return 0;
     }
     const arenix::Checkpoint cpp_cp{
-        cp->owner,
+        cp->owner_id,
         static_cast<arenix::Block*>(cp->block),
+        static_cast<arenix::Block*>(cp->oversized_head),
         cp->offset,
         cp->used_bytes,
         cp->alignment_padding,
@@ -111,6 +151,47 @@ int arenix_region_stats(const arenix_region_t* region, arenix_stats_t* out_stats
     out_stats->rollbacks = st.rollbacks;
     out_stats->reset_count = st.reset_count;
     return 1;
+}
+
+size_t arenix_region_snapshot_blocks(const arenix_region_t* region,
+                                     arenix_block_snapshot_t* out_blocks,
+                                     size_t max_count) {
+    if (!region || !out_blocks || max_count == 0) {
+        return 0;
+    }
+    std::vector<arenix::BlockSnapshot> tmp(max_count);
+    const std::size_t n = region->inner.snapshot_blocks(tmp.data(), max_count);
+    for (std::size_t i = 0; i < n; ++i) {
+        out_blocks[i] = arenix_block_snapshot_t{
+            tmp[i].index,
+            tmp[i].base_addr,
+            tmp[i].capacity,
+            tmp[i].offset,
+            tmp[i].alignment_padding,
+            tmp[i].is_current ? 1 : 0,
+            tmp[i].is_oversized ? 1 : 0,
+        };
+    }
+    return n;
+}
+
+size_t arenix_region_snapshot_events(const arenix_region_t* region,
+                                     arenix_event_t* out_events,
+                                     size_t max_count) {
+    if (!region || !out_events || max_count == 0) {
+        return 0;
+    }
+    std::vector<arenix::RegionEvent> tmp(max_count);
+    const std::size_t n = region->inner.snapshot_events(tmp.data(), max_count);
+    for (std::size_t i = 0; i < n; ++i) {
+        out_events[i] = arenix_event_t{
+            tmp[i].seq,
+            static_cast<std::uint8_t>(tmp[i].kind),
+            tmp[i].bytes,
+            tmp[i].blocks,
+        };
+    }
+    return n;
 }
 
 void arenix_region_destroy(arenix_region_t* region) {
