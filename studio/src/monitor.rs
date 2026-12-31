@@ -430,15 +430,15 @@ pub fn build_checks(
         rows.push(CheckRow {
             service: "arenix.bench.suite",
             status: "OK",
-            metric: "A-F loaded".to_string(),
-            detail: "Latest Workloads A-F benchmark results ready for inspection.".to_string(),
+            metric: "A-G loaded".to_string(),
+            detail: "Latest Workloads A-G benchmark results ready for inspection.".to_string(),
         });
     } else {
         rows.push(CheckRow {
             service: "arenix.bench.suite",
             status: "UNKNOWN",
             metric: "not run yet".to_string(),
-            detail: "Click 'Run Benchmark (A-F)' to generate fresh baseline comparisons."
+            detail: "Click 'Run benchmark' to generate fresh baseline comparisons."
                 .to_string(),
         });
     }

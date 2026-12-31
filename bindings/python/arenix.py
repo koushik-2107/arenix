@@ -190,12 +190,16 @@ class ArenixRegion:
         return bool(self._lib.arenix_region_try_extend(self._ptr, ptr, old_size, new_size))
 
     def checkpoint(self) -> ArenixCheckpoint:
+        if not self._ptr:
+            raise RuntimeError("ArenixRegion is closed")
         cp = ArenixCheckpoint()
         if not self._lib.arenix_region_checkpoint(self._ptr, ctypes.byref(cp)):
             raise RuntimeError("arenix_region_checkpoint failed")
         return cp
 
     def rollback(self, cp: ArenixCheckpoint) -> bool:
+        if not self._ptr:
+            raise RuntimeError("ArenixRegion is closed")
         return bool(self._lib.arenix_region_rollback(self._ptr, ctypes.byref(cp)))
 
     def reset(self) -> None:
@@ -203,18 +207,28 @@ class ArenixRegion:
             self._lib.arenix_region_reset(self._ptr)
 
     def stats(self) -> ArenixStats:
+        if not self._ptr:
+            raise RuntimeError("ArenixRegion is closed")
         st = ArenixStats()
         if not self._lib.arenix_region_stats(self._ptr, ctypes.byref(st)):
             raise RuntimeError("arenix_region_stats failed")
         return st
 
     def snapshot_blocks(self, max_count: int = 64) -> List[ArenixBlockSnapshot]:
+        if not self._ptr:
+            raise RuntimeError("ArenixRegion is closed")
+        if max_count <= 0:
+            return []
         arr_t = ArenixBlockSnapshot * max_count
         buf = arr_t()
         n = self._lib.arenix_region_snapshot_blocks(self._ptr, buf, max_count)
         return [buf[i] for i in range(n)]
 
     def snapshot_events(self, max_count: int = 32) -> List[ArenixEvent]:
+        if not self._ptr:
+            raise RuntimeError("ArenixRegion is closed")
+        if max_count <= 0:
+            return []
         arr_t = ArenixEvent * max_count
         buf = arr_t()
         n = self._lib.arenix_region_snapshot_events(self._ptr, buf, max_count)

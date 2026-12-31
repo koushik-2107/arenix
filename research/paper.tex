@@ -127,22 +127,22 @@ Arenix enforces strict architectural separation: \texttt{arenix\_core} contains 
   \centering
   \begin{minipage}[t]{0.285\textwidth}
     \centering
-    \framedfig{height=1.34in}{figures/studio_overview_light.png}
+    \framedfig{height=1.22in}{figures/studio_overview_light.png}
     \subcap{(a) Overview (Light, live \texttt{SSE})}
   \end{minipage}\hfill
   \begin{minipage}[t]{0.243\textwidth}
     \centering
-    \framedfig{height=1.34in}{figures/studio_memory_dark.png}
+    \framedfig{height=1.22in}{figures/studio_memory_dark.png}
     \subcap{(b) Memory Map (\texttt{B0}--\texttt{B6})}
   \end{minipage}\hfill
   \begin{minipage}[t]{0.145\textwidth}
     \centering
-    \framedfig{height=1.34in}{figures/studio_benchmarks_dark.png}
+    \framedfig{height=1.22in}{figures/studio_benchmarks_dark.png}
     \subcap{(c) Benchmarks}
   \end{minipage}\hfill
   \begin{minipage}[t]{0.285\textwidth}
     \centering
-    \framedfig{height=1.34in}{figures/studio_palette_dark.png}
+    \framedfig{height=1.22in}{figures/studio_palette_dark.png}
     \subcap{(d) Command Palette (\texttt{Ctrl+K})}
   \end{minipage}
   \caption{All four verified Arenix Studio views aligned in a single height-matched row: (a)~Overview with live \texttt{SSE} indicator and health checks; (b)~interactive $64\,\text{B}$ slab inspector and CLI readout; (c)~Benchmarks Lab with \texttt{p50/p95/p99}, Paper Mode, CSV/MD/LaTeX export, and Workload~G; (d)~12-action \texttt{Ctrl+K} Command Palette.}
@@ -329,7 +329,7 @@ Arenix applies wherever allocations share grouped lifetimes (Fig.~\ref{fig:impac
 Arenix targets grouped lifetimes only; it does not invoke C++ destructors automatically on \texttt{reset()}/\texttt{rollback()} and does not replace \texttt{malloc}, \texttt{jemalloc}, or \texttt{mimalloc} for arbitrary individual \texttt{free()}. The hybrid i7-13620H (6P+4E) causes dynamic turbo variance, producing $>100\%$ efficiency ($121\%$--$126\%$) at 2T/4T relative to 1T (reported raw). Hardware \texttt{perf} counters require \texttt{perf\_event\_paranoid <= 2} or \texttt{CAP\_PERFMON} (unlocked in Phase~2); \texttt{mimalloc} remains absent on the test host. Host telemetry targets Linux, with macOS/Windows seams stubbed in \texttt{studio/src/os\_mem.rs}.
 
 \subsection{Conclusion and Reproducibility}
-Arenix sweeps \textbf{6/6} Workloads A--F over \texttt{std::pmr} (\textbf{1.75$\times$--4.86$\times$}) and \texttt{glibc malloc} (\textbf{6.7$\times$--26.9$\times$}), and in Phase~2 (\texttt{paranoid=2}, \texttt{jemalloc 5.3.0}) sweeps \textbf{6/6} vs.\ \texttt{jemalloc} (\textbf{5.2$\times$--18.5$\times$}) and \texttt{jemalloc}-backed \texttt{std::pmr} (\textbf{1.2$\times$--1.8$\times$}) with $0$ L1d/LLC misses on B/D/E. It reaches \textbf{3.66\,B/s} at 8T, catches real use-after-reset bugs via \texttt{ARENIX\_DEBUG\_POISON}, and pairs with hardened \textbf{Arenix Studio} (Phase~3: grouped \texttt{cycles}/\texttt{IPC}/\texttt{dTLB} \texttt{perf}, Keep-Alive, \texttt{0600} tagged \texttt{tmpfs} cache, WL-G \LaTeX\ export, \texttt{SIGTERM} teardown, scoped JSON). All 11 CTest checks (19 groups, 8 modes), Docker, and Rust tests (7/7) pass:
+Arenix sweeps \textbf{6/6} Workloads A--F over \texttt{std::pmr} (\textbf{1.75$\times$--4.86$\times$}) and \texttt{glibc malloc} (\textbf{6.7$\times$--26.9$\times$}), and in Phase~2 (\texttt{paranoid=2}, \texttt{jemalloc 5.3.0}) sweeps \textbf{6/6} vs.\ \texttt{jemalloc} (\textbf{5.2$\times$--18.5$\times$}) and \texttt{jemalloc}-backed \texttt{std::pmr} (\textbf{1.2$\times$--1.8$\times$}) with $0$ L1d/LLC misses on B/D/E. It reaches \textbf{3.66\,B/s} at 8T, catches real use-after-reset bugs via \texttt{ARENIX\_DEBUG\_POISON}, and pairs with hardened \textbf{Arenix Studio} (Phase~3: grouped \texttt{cycles}/\texttt{IPC}/\texttt{dTLB} \texttt{perf}, Keep-Alive, \texttt{0600} tagged \texttt{tmpfs} cache, WL-G \LaTeX\ export, \texttt{SIGTERM} teardown, scoped JSON). All 11 CTest checks (19 groups, 8 modes), Docker, and Rust tests (8/8) pass:
 
 \noindent\begin{minipage}{\columnwidth}
 \begin{lstlisting}[language=bash]

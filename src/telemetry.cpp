@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -192,7 +193,10 @@ bool write_telemetry_snapshot(const Region& region,
     oss << "  ]\n}\n";
 
     const std::string payload = oss.str();
-    const std::string tmp_path = file_path + ".tmp." + std::to_string(::getpid());
+    static std::atomic<std::uint64_t> tmp_seq{0};
+    const std::string tmp_path =
+        file_path + ".tmp." + std::to_string(::getpid()) + "." +
+        std::to_string(tmp_seq.fetch_add(1, std::memory_order_relaxed));
 
     const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
     if (fd < 0) {

@@ -63,18 +63,29 @@ fn bench_cache_tag(bench_bin: &Path) -> String {
 }
 
 fn write_private_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("json.tmp.{}.{}", std::process::id(), seq));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    // create_new (O_CREAT|O_EXCL) refuses symlinks and guarantees a unique temp file.
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
     let mut f = opts.open(&tmp_path)?;
-    f.write_all(bytes)?;
+    if let Err(e) = f.write_all(bytes) {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     drop(f);
-    std::fs::rename(&tmp_path, path)
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn fnv1a_etag(bytes: &[u8]) -> String {
@@ -867,7 +878,7 @@ fn run_benchmark(req: &Request, state: &AppState) -> Response {
     let iters = json::get_u64(&body, "iters").unwrap_or(50_000).clamp(1_000, 500_000);
     let reps = json::get_u64(&body, "reps").unwrap_or(5).clamp(1, 10);
     let cap = json::get_u64(&body, "capacity").unwrap_or(65_536).clamp(1_024, 67_108_864);
-    let use_cache = !body.contains("\"force\":true") && !body.contains("\"force\": true");
+    let use_cache = !json::get_bool(&body, "force").unwrap_or(false);
 
     let cache_name = format!(
         "bench_v2_{}_{}_{}_{}_{}_{}.json",
@@ -1506,13 +1517,61 @@ mod tests {
 
     #[test]
     fn json_scoped_lookup_ignores_nested_keys() {
-        let sample = r#"{"nested":{"id":"wrong","name":"inner"},"stats":{"used_bytes":1234,"active_blocks":3},"id":"outer","label":"has \"id\":\"fake\""}"#;
+        let sample = r#"{"nested":{"id":"wrong","name":"inner","force":true},"stats":{"used_bytes":1234,"active_blocks":3},"id":"outer","force":false,"label":"has \"id\":\"fake\""}"#;
         assert_eq!(json::get_str(sample, "id").as_deref(), Some("outer"));
         assert_eq!(json::get_str(sample, "name"), None);
+        assert_eq!(json::get_bool(sample, "force"), Some(false));
         assert_eq!(json::get_u64(sample, "used_bytes"), None);
         let stats = json::get_object(sample, "stats").expect("stats object");
         assert_eq!(json::get_u64(stats, "used_bytes"), Some(1234));
         assert_eq!(json::get_u64(stats, "active_blocks"), Some(3));
+    }
+
+    #[test]
+    fn rejects_invalid_content_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let port = addr.port();
+        let token = security::generate_token().expect("token");
+        let state = Arc::new(AppState {
+            token,
+            port,
+            telemetry_dir: PathBuf::from(format!("/tmp/arenix-cl-{}", monitor::now_ms())),
+            cache_dir: PathBuf::from(format!("/tmp/arenix-cl-cache-{}", monitor::now_ms())),
+            bench_bin: PathBuf::from("/nonexistent"),
+            bench_tag: "testcl".to_string(),
+            stat_bin: PathBuf::from("/nonexistent"),
+            css_etag: fnv1a_etag(APP_CSS.as_bytes()),
+            js_etag: fnv1a_etag(APP_JS.as_bytes()),
+            favicon_etag: fnv1a_etag(FAVICON_SVG.as_bytes()),
+            bench_running: Mutex::new(false),
+            latest_bench: Mutex::new(None),
+            live_child: Mutex::new(None),
+            status_cache: Mutex::new(None),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
+            not_modified_304: AtomicU64::new(0),
+            tmpfs_hits: AtomicU64::new(0),
+            tmpfs_misses: AtomicU64::new(0),
+            sse_clients: AtomicUsize::new(0),
+            active_workers: AtomicUsize::new(0),
+            shutdown: AtomicBool::new(false),
+        });
+        let st = Arc::clone(&state);
+        let h = thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                handle_connection(&mut s, &st);
+            }
+        });
+        let resp = send_raw(
+            addr,
+            &format!(
+                "POST /api/bench/run HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: abc\r\n\r\n",
+                port
+            ),
+        );
+        h.join().unwrap();
+        assert!(resp.starts_with("HTTP/1.1 400"), "expected 400, got: {}", resp);
     }
 
     #[test]

@@ -269,7 +269,7 @@ bool load_snapshot_file(const std::string& path, SnapshotView& out) {
         return false;
     }
     struct stat st{};
-    if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (::lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > 512 * 1024) {
         return false;
     }
     std::ifstream in(path);

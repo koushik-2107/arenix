@@ -453,7 +453,7 @@ Use `--workload g` for multi-threaded `ThreadLocalRegion` scaling across `1, 2, 
 
 | Flag | Valid Values | Default | Notes |
 | :--- | :--- | :--- | :--- |
-| `--workload` | `all`, `a`, `b`, `c`, `d`, `e`, `f` | `all` | Invalid values exit with code `2`. |
+| `--workload` | `all`, `a`, `b`, `c`, `d`, `e`, `f`, `g` | `all` | Invalid values exit with code `2`. |
 | `--policy` | `none`, `fixed`, `geometric2x` | `geometric2x` | Invalid values exit with code `2`. |
 | `--iters N` | Integer `100..2000000` | `50000` | Non-numeric or negative exit `2`. |
 | `--reps R` | Integer `1..25` | `5` | Measured reps (after 1 warmup run). |
@@ -507,7 +507,7 @@ bash scripts/run_studio.sh
 
 - **Overview:** 4 live KPI cards, smooth utilization/latency spline charts with hover crosshair, live Service Health table, Region Slab Allocation map, CLI readout, and Lifecycle Events ring.
 - **Memory Map:** Interactive `64 B`-aligned slab inspector — click any block (`B0..Bn`) to view exact base address, capacity, offset, padding, and free tail.
-- **Benchmarks:** Interactive Workloads `A–F` runner with `tmpfs` RAM caching (`/tmp/arenix-cache`), hover comparison pill, `min / max / stddev` table, and winner badges.
+- **Benchmarks:** Interactive Workloads `A–G` runner with `tmpfs` RAM caching (`/tmp/arenix-cache`), hover comparison pill, `p50/p95/p99` & `stddev` table, Workload G scaling chart, Paper Mode, CSV/Markdown/LaTeX exports, and winner badges.
 - **Health Checks:** Searchable/filterable (`All`, `Healthy`, `Attention`) Nagios-style checks.
 - **Cache & Runtime:** Live telemetry for all 5 cache layers (`64 B` locality, Rust `250 ms` TTL cache, HTTP `ETag`/`304`, Docker RAM `tmpfs`, hardware `perf`), Host RAM, Docker cgroup v2 usage, and **Clear caches** button.
 
@@ -550,7 +550,7 @@ cmake --build build-fast -j"$(nproc)"
 | `Failed to load snapshot: ...` (exit `1`) | File does not exist, contains `..`, or points to a directory. | Pass a regular `.json` file path inside `/tmp/arenix-<uid>/`. |
 | Browser shows lock screen (`401 Unauthorized`) | Container restarted and rotated its 256-bit random token. | Run `docker logs arenix-studio \| grep "Open locally:"` and open the new URL. |
 | Stale dashboard UI after rebuilding | Old browser tab cached assets prior to `no-cache` fix. | Press `Ctrl+Shift+R` (hard reload) once. |
-| `arenix.perf.counters` shows `Restricted` | Host Linux kernel sets `perf_event_paranoid=4`. | Expected for unprivileged containers/users; hardware counters require `CAP_PERFMON`, root, or `sysctl kernel.perf_event_paranoid=2`. |
+| `arenix.perf.counters` shows `Restricted` | Host Linux kernel sets `perf_event_paranoid=4` (resets on reboot). | Expected for unprivileged containers/users; hardware counters require `CAP_PERFMON`, root, or `sudo sysctl kernel.perf_event_paranoid=2`. |
 | `docker compose up` permission error on `/tmp/arenix-<uid>` | Directory owned by a different UID or missing. | Run `mkdir -p /tmp/arenix-$(id -u) && chmod 0700 /tmp/arenix-$(id -u)` and pass `ARENIX_UID=$(id -u) ARENIX_GID=$(id -g)`. |
 | `Region::allocate()` returns `nullptr` | `size == 0`, non-power-of-two `alignment`, `size_t` overflow, or `GrowthPolicy::None` exhausted. | Verify `size > 0`, `alignment` is `1, 2, 4, 8, 16, 32, 64...`, and check `region.stats().failed_allocations`. |
 | `Region::rollback()` returns `false` | Checkpoint belongs to a different `Region`, was invalidated by `reset()`, or was superseded by an earlier rollback. | Keep checkpoints strictly LIFO and never reuse them across `reset()`. |

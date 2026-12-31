@@ -104,6 +104,17 @@ pub fn get_u64(json: &str, key: &str) -> Option<u64> {
     rest[..end].parse::<u64>().ok()
 }
 
+pub fn get_bool(json: &str, key: &str) -> Option<bool> {
+    let rest = find_key_value_start(json, key)?;
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub fn get_f64(json: &str, key: &str) -> Option<f64> {
     let rest = find_key_value_start(json, key)?;
     let end = rest

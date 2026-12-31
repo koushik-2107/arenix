@@ -131,7 +131,8 @@ public:
             !scp.cp.block) {
             return false;
         }
-        if (scp.cp.used_bytes > region_->stats().used_bytes) {
+        const Stats st = region_->stats();
+        if (scp.cp.used_bytes > st.used_bytes || scp.cp.alignment_padding > st.alignment_padding) {
             return false;
         }
         // Verify target node lies in the active managed destructor chain before unwinding.
@@ -149,20 +150,19 @@ public:
                 return false;
             }
         }
-        // Save list tail and invoke LIFO destructors BEFORE releasing backing memory.
+        // Unlink and run LIFO destructors BEFORE releasing backing memory so objects are
+        // never double-destroyed even if the underlying region rollback unexpectedly fails.
         std::size_t popped = 0;
         DestroyNode* cur = destroy_head_;
+        destroy_head_ = scp.destroy_head;
         while (cur && cur != scp.destroy_head) {
+            DestroyNode* next = cur->next;
             cur->destroy(cur->object);
-            cur = cur->next;
+            cur = next;
             ++popped;
         }
-        if (!region_->rollback(scp.cp)) {
-            return false;
-        }
-        destroy_head_ = scp.destroy_head;
         managed_count_ = managed_count_ >= popped ? (managed_count_ - popped) : 0;
-        return true;
+        return region_->rollback(scp.cp);
     }
 
     /// Runs all registered destructors in LIFO order before resetting the region.

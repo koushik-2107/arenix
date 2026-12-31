@@ -399,9 +399,9 @@ void test_c_abi() {
     ARENIX_CHECK(*x == 0xCAFEBABEU);
 
     arenix_block_snapshot_t blks[8]{};
-    ARENIX_CHECK(arenix_region_snapshot_blocks(reg, blks, 8) >= 1);
-    arenix_event_t evs[8]{};
-    ARENIX_CHECK(arenix_region_snapshot_events(reg, evs, 8) >= 1);
+    ARENIX_CHECK(arenix_region_snapshot_blocks(reg, blks, std::numeric_limits<std::size_t>::max()) >= 1);
+    arenix_event_t evs[arenix::Region::kMaxEvents]{};
+    ARENIX_CHECK(arenix_region_snapshot_events(reg, evs, std::numeric_limits<std::size_t>::max()) >= 1);
 
     arenix_stats_t st{};
     ARENIX_CHECK(arenix_region_stats(reg, &st) == 1);

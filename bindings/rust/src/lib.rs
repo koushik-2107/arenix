@@ -1,6 +1,7 @@
 //! Minimal safe Rust wrapper over `include/arenix/arenix_c.h`.
 //!
-//! Link against `libarenix_core` (plus `stdc++`) using `RUSTFLAGS="-L /path/to/lib -l static=arenix_core -l dylib=stdc++"`.
+//! Link against `libarenix_core` using `ARENIX_LIB_DIR=/path/to/lib` (via `build.rs`)
+//! or `RUSTFLAGS="-L /path/to/lib -l static=arenix_core -l dylib=stdc++"`.
 //! `Region` itself is single-threaded (`!Send`, `!Sync`).
 
 use std::marker::PhantomData;

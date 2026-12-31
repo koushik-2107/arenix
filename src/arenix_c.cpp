@@ -2,8 +2,9 @@
 #include "arenix/region.hpp"
 
 #include <algorithm>
+#include <array>
+#include <memory>
 #include <new>
-#include <vector>
 
 struct arenix_region {
     arenix::Region inner;
@@ -159,8 +160,16 @@ size_t arenix_region_snapshot_blocks(const arenix_region_t* region,
     if (!region || !out_blocks || max_count == 0) {
         return 0;
     }
-    std::vector<arenix::BlockSnapshot> tmp(max_count);
-    const std::size_t n = region->inner.snapshot_blocks(tmp.data(), max_count);
+    // Clamp to active_blocks and use nothrow so a huge caller max_count cannot throw across C ABI.
+    const std::size_t cap = std::min(max_count, region->inner.stats().active_blocks);
+    if (cap == 0) {
+        return 0;
+    }
+    std::unique_ptr<arenix::BlockSnapshot[]> tmp(new (std::nothrow) arenix::BlockSnapshot[cap]);
+    if (!tmp) {
+        return 0;
+    }
+    const std::size_t n = region->inner.snapshot_blocks(tmp.get(), cap);
     for (std::size_t i = 0; i < n; ++i) {
         out_blocks[i] = arenix_block_snapshot_t{
             tmp[i].index,
@@ -181,8 +190,9 @@ size_t arenix_region_snapshot_events(const arenix_region_t* region,
     if (!region || !out_events || max_count == 0) {
         return 0;
     }
-    std::vector<arenix::RegionEvent> tmp(max_count);
-    const std::size_t n = region->inner.snapshot_events(tmp.data(), max_count);
+    std::array<arenix::RegionEvent, arenix::Region::kMaxEvents> tmp{};
+    const std::size_t cap = std::min(max_count, tmp.size());
+    const std::size_t n = region->inner.snapshot_events(tmp.data(), cap);
     for (std::size_t i = 0; i < n; ++i) {
         out_events[i] = arenix_event_t{
             tmp[i].seq,

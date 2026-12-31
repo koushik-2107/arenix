@@ -4,7 +4,7 @@
 
 - **`arenix_core`** — Zero-dependency static C++20 library with inline `O(1)` bump-pointer allocation, `64 B`-aligned chained blocks, isolated oversized slabs, RAII `CheckpointGuard`, lock-free `ThreadLocalRegion` arenas, `std::pmr::memory_resource` adapter, optional `ARENIX_MINIMAL_STATS` fast path, and a universal **C11 ABI (`arenix_c.h`)**.
 - **`arenix-stat`** — `nvidia-smi`-style terminal profiler with ASCII block map, live `--watch`, `--explain` rule-based diagnostics, `--from`, `--publish`, and `--json`.
-- **`arenix-bench`** — Reproducible **Workloads A–F** benchmark suite comparing Arenix against `malloc+free` and `std::pmr::monotonic_buffer_resource`.
+- **`arenix-bench`** — Reproducible **Workloads A–G** benchmark suite comparing Arenix against `malloc+free`, `std::pmr::monotonic_buffer_resource`, optional `jemalloc`/`mimalloc`, and multi-core `ThreadLocalRegion` scaling.
 - **`arenix-studio`** — Strictly local-only (`127.0.0.1`) **React 19 + Tailwind CSS v4** monitoring dashboard (Light & Dark themes, 5 views, live sparklines, latency trends, searchable service checks, slab inspector, infrastructure & security posture) embedded inside a **zero-dependency Rust `std` HTTP server** with `TCP_NODELAY`, `250 ms` TTL caching, `ETag`/`304`, and **256-bit token authentication**.
 - **Hardened Multi-Stage Docker Container** — `76 MB` non-root `debian:bookworm-slim` image with `read_only: true`, `cap_drop: [ALL]`, cgroup v2 virtual memory limits (`512 MiB` RAM + `512 MiB` swap), and RAM-backed `tmpfs` cache (`/tmp/arenix-cache`).
 
@@ -29,11 +29,11 @@
 
 Every screenshot below is captured directly from the live Dockerized application (**zero UML/Mermaid diagrams, zero mock data**).
 
-### Memory & Slabs (Interactive 64 B Block Map, Readout & Ring Buffer)
-![Arenix Studio — Memory & Slabs View](docs/images/dashboard-memory-dark.png)
+### Memory Map (Interactive 64 B Block Map, Readout & Ring Buffer)
+![Arenix Studio — Memory Map View](docs/images/dashboard-memory-dark.png)
 
-### Infrastructure (Host RAM, Docker cgroup v2, `tmpfs` Cache & Security Posture)
-![Arenix Studio — Infrastructure View](docs/images/dashboard-infra-dark.png)
+### Cache & Runtime (5 Cache Layers, Host RAM, Docker cgroup v2 & Security Posture)
+![Arenix Studio — Cache & Runtime View](docs/images/dashboard-infra-dark.png)
 
 ### Terminal Profiler (`arenix-stat --demo --explain`)
 ![Arenix-Stat CLI Real Terminal Capture](docs/images/arenix-stat-cli.png)
@@ -78,7 +78,7 @@ Arenix was built incrementally from specification audit through hardened contain
    - Inlined the common bump-pointer branch in `region.hpp` with out-of-line `allocate_slow()`, cutting mixed-size latency from `4.22 ns` to `2.97–3.12 ns`.
    - Added checked overflow-safe alignment math, isolated oversized blocks (`is_oversized`), `ResetPolicy::{RetainBlocks, ReleaseExtraBlocks}`, `construct<T>()`, 32-entry event ring buffer, and `BlockSnapshot` introspection.
    - Added drop-in `arenix::RegionResource` (`std::pmr::memory_resource`).
-5. **Reproducible Benchmark Suite (`arenix-bench`)**: Implemented Workloads **A–F** with warmup + 5 repetitions (median/min/max/stddev) against `malloc+free` and `std::pmr::monotonic_buffer_resource`, plus honest `perf_event_paranoid` detection.
+5. **Reproducible Benchmark Suite (`arenix-bench`)**: Implemented Workloads **A–G** with warmup + `7` repetitions (median/`p50`/`p95`/`p99`/stddev) against `malloc+free`, `std::pmr::monotonic_buffer_resource`, and optional `jemalloc`/`mimalloc`, plus honest `perf_event_paranoid` detection.
 6. **Private Atomic Telemetry**: Built `/tmp/arenix-<uid>/` (`0700` dir, `0600` files, `O_NOFOLLOW`, atomic temp-file + rename) rejecting symlinks and `..` path traversal.
 7. **Arenix Studio Backend (Zero-Dep Rust)**: Built pure Rust `std` loopback-only (`127.0.0.1`) server with 256-bit `/dev/urandom` token auth, `HttpOnly; SameSite=Strict` cookie exchange, `Host`/`Origin`/`Sec-Fetch-Site` guards, strict `CSP`, embedded SVG `/favicon.ico`, and allowlisted subprocess execution.
 8. **Hardened Dockerization & cgroup v2 Monitoring**: Built multi-stage `Dockerfile` + `docker-compose.yml` enforcing `512 MiB` RAM + `512 MiB` swap cgroup v2 limits, RAM-backed `tmpfs` `/tmp/arenix-cache`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, and `network_mode: "host"` for strict host loopback isolation.
@@ -86,7 +86,7 @@ Arenix was built incrementally from specification audit through hardened contain
    - Added `arenix::arenix_core` alias, `CMakePackageConfigHelpers` (`arenixConfig.cmake` + `arenixConfigVersion.cmake`), `install(EXPORT)`, and `scripts/verify_package.sh` (verifies both C++20 and C11 consumers via `find_package`).
    - Added `CheckpointGuard` (RAII scoped rollback), `ThreadLocalRegion` (`alignas(64)` lock-free per-thread arenas), C11 opaque-handle ABI (`arenix_c.h` / `arenix_c.cpp`), optional `ARENIX_MINIMAL_STATS` build flag, and `.github/workflows/ci.yml`.
 10. **Strict CLI Validation & Bug Fixes**: Rejected unknown `--workload`/`--policy` flags with exit code `2`; fixed `/favicon.ico` `404` and 6 real bugs caught during testing (listed in [Section 10](#10-project-structure-bugs-caught--future-scale-path)).
-11. **React 19 + Tailwind CSS v4 Monitoring Studio**: Upgraded the frontend to a professional, charming, zero-CDN React + Tailwind v4 app embedded straight into the Rust binary with Light & Dark themes, `TCP_NODELAY`, single-write packet coalescing, `250 ms` TTL `StatusCache`, `ETag`/`304`, `Server-Timing`, `visibilityState` pause, `React.memo`, inline sparklines, dual trend charts, and 5 dedicated monitoring views (`Overview`, `Service Checks`, `Memory & Slabs`, `Benchmarks`, `Infrastructure`).
+11. **React 19 + Tailwind CSS v4 Monitoring Studio**: Apple HIG-inspired Light/Dark zero-CDN React + Tailwind v4 app embedded straight into the Rust binary with `TCP_NODELAY`, single-write packet coalescing, HTTP/1.1 Keep-Alive, `250 ms` TTL `StatusCache`, SSE (`/api/stream`), `ETag`/`304`, `Server-Timing`, `visibilityState` pause, `Ctrl+K` Command Palette, WCAG 2.2 AA contrast & targets, inline sparklines, dual trend charts, and 5 views (`Overview`, `Memory Map`, `Benchmarks`, `Health Checks`, `Cache & Runtime`).
 
 ---
 
@@ -128,14 +128,14 @@ Arenix was built incrementally from specification audit through hardened contain
 | `FR-07` | Configurable region growth | P0 | Done | `None`, `Fixed`, `Geometric2x` + oversized isolation |
 | `FR-08` | Safe allocation failure handling | P0 | Done | Returns `nullptr`, records `Oom`, zero corruption |
 | `FR-09` | Memory usage statistics | P1 | Done | `Stats`, `BlockSnapshot`, event ring, `ARENIX_MINIMAL_STATS` |
-| `FR-10` | Benchmarking suite | P0 | Done | `arenix-bench` Workloads A–F (`--table`, `--json`) |
+| `FR-10` | Benchmarking suite | P0 | Done | `arenix-bench` Workloads A–G (`--table`, `--json`) |
 | `FR-11` | Baseline comparison | P0 | Done | `malloc+free` & `std::pmr::monotonic_buffer_resource` |
-| `FR-12` | Automated correctness tests | P0 | Done | 12 C++ / C ABI / multi-thread test groups + CLI checks |
-| `FR-13` | Memory-safety validation | P0 | Done | Debug ASan + UBSan CTest (`6/6` passing) |
+| `FR-12` | Automated correctness tests | P0 | Done | 19 C++ / C ABI / multi-thread test groups + CLI checks |
+| `FR-13` | Memory-safety validation | P0 | Done | Debug ASan + UBSan CTest (`11/11` passing) |
 | `FR-14` | Documentation | P0 | Done | `README.md`, `docs/{architecture,benchmarks,security}.md` |
 | `FR-15` | Visualization (`Arenix Studio`) | P2 | Done | React 19 + Tailwind v4 + Rust `std` + Docker |
 
-All core NFRs (`O(1)` fast path/reset, pointer stability, ASan/UBSan safety, portability across GCC 13 & Clang 18, modularity, reproducibility metadata, strict security) are verified; hardware `perf` counters are honestly disclosed as `restricted` (`perf_event_paranoid=4`).
+All core NFRs (`O(1)` fast path/reset, pointer stability, ASan/UBSan safety, portability across GCC 13 & Clang 18, modularity, reproducibility metadata, strict security) are verified; hardware `perf` counters activate at `perf_event_paranoid <= 2` or `CAP_PERFMON` (reboot resets host to `4`).
 
 ---
 
@@ -176,7 +176,7 @@ Environment: **13th Gen Intel Core i7-13620H**, Linux `6.8.0-138-generic x86_64`
 
 ### A. Build, Test & Benchmark Locally (C++20)
 ```bash
-# Release build + all 6 CTest entries
+# Release build + all 11 CTest entries
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
@@ -196,7 +196,7 @@ ctest --test-dir build-san --output-on-failure
 ./build/arenix-stat --watch --interval 500 --explain
 ./build/arenix-stat --json
 
-# Full Workloads A-F benchmark suite
+# Full Workloads A-G benchmark suite
 ./build/arenix-bench --workload all --table --explain
 ./build/arenix-bench --workload all --policy geometric2x --iters 50000 --reps 5 --json --output bench.json
 
@@ -212,7 +212,7 @@ bash scripts/verify_package.sh
 # Start container (prints private one-time http://127.0.0.1:7878/?token=... URL)
 ./scripts/run_docker.sh up
 
-# Run Workloads A-F inside container limits (network_mode: none)
+# Run Workloads A-G inside container limits (network_mode: none)
 ./scripts/run_docker.sh bench
 
 # Publish arenix-stat snapshot from Docker to shared /tmp/arenix-$UID/
@@ -352,18 +352,18 @@ arenix/
 
 ### Future Scale Path (When Outgrowing Single-Node Local Mode)
 - **Rust Backend**: `tokio` + `axum` + `tower-http` (compression/ETag) + `moka` (bounded concurrent TinyLFU cache) + `mimalloc`.
-- **C++ Core**: Transparent hugepages (`madvise(..., MADV_HUGEPAGE)`) for large multi-MiB slabs, and `mimalloc`/`jemalloc` baselines.
+- **C++ Core**: Additional OS/allocator baselines (`mimalloc` when installed) and fuzzing harness (`libFuzzer`).
 - **Cross-Platform Ports**: OS abstractions for macOS (`sysctl`/`mach`) and Windows (`GlobalMemoryStatusEx`) telemetry/monitoring.
 - **Git & Release**: Initialize Git repository (`git init`) and enable `.github/workflows/ci.yml` when ready.
 
 ### Ecosystem, Safety & Streaming Features (v1.1 + Phase 1 P0)
-- **Phase 3 (P2) Grouped `perf`, Studio Hardening & CI Hygiene (`feat/phase-3-observability`)**: `PERF_FORMAT_GROUP | PERF_FORMAT_ID` counters (`cycles`, `instructions`/IPC, `L1d`, `LLC`, `branch`, `dTLB` with hybrid PMU fallback), binary-tagged `0600` atomic `tmpfs` benchmark cache, shared `StatusCache` across SSE clients, Workload G LaTeX scaling export, `MAX_WORKERS=32`, HTTP/1.1 Keep-Alive (`32` reqs), async-signal-safe `SIGINT`/`SIGTERM` shutdown (`SIGTERM_RC=0`), depth-aware object-scoped `json::get_object` parsing, default `reps: '7'` in Studio UI, and expanded CI (`Release-Hugepages-Poison` + optional `libjemalloc-dev` smoke). Verified warning-free across GCC/Clang/ASan, `7/7` Rust tests, live Studio check (`SNAP_OK used=5333432 cap=8323072 blocks=7 ok=9`), and Docker image `arenix:1.0.0`.
+- **Phase 3 (P2) Grouped `perf`, Studio Hardening & CI Hygiene (`feat/phase-3-observability`, `main`)**: `PERF_FORMAT_GROUP | PERF_FORMAT_ID` counters (`cycles`, `instructions`/IPC, `L1d`, `LLC`, `branch`, `dTLB` with hybrid PMU fallback), binary-tagged `0600` symlink-safe (`create_new`) atomic `tmpfs` benchmark cache, shared `StatusCache` across SSE clients, Workload G LaTeX scaling export, `MAX_WORKERS=32`, HTTP/1.1 Keep-Alive (`32` reqs), strict `Content-Length` rejection, async-signal-safe `SIGINT`/`SIGTERM` shutdown (`SIGTERM_RC=0`), depth-aware object-scoped `json::{get_object,get_bool}` parsing, `SIZE_MAX`-safe C-ABI snapshots (zero-heap events), default `reps: '7'` in Studio UI, consolidated 5-job `ubuntu-latest` CI, and recaptured live `● SSE` Benchmarks screenshot (`0` console errors). Verified warning-free across GCC/Clang/ASan (`11/11` CTest, `19` groups), `verify_package.sh`, Python `ctypes`, Rust FFI, `8/8` Rust Studio tests, and Docker image `arenix:1.0.0`.
 - **Phase 2 (P1) Scalability & ABI Parity (`feat/phase-2-scalability`)**: Intrusive `Block` headers (trailing page on `2 MiB`-aligned THP slabs), segregated `oversized_head_`/`oversized_free_` lists, movable `Region` via atomic `uint64_t region_id_`, cross-thread `RegionPool` (`Lease`), `ARENIX_API` + expanded C11 ABI (`create_ex`, `alloc_zeroed`, `try_extend`, `snapshot_blocks`, `snapshot_events`) mirrored in Python `ctypes` and Rust `arenix-sys`, dynamic telemetry block snapshots (`blocks_total`, `blocks_truncated`, `perf_status`), and cache-line-0 `rollback()` fast-path tuning (`7.2x` vs `malloc`, `1.9x` vs `std::pmr`, `5.2x` vs `jemalloc 5.3.0` on Workload E under `ARENIX_MINIMAL_STATS=ON`). Verified across **19 test groups / 8 CMake build modes**, **real `perf_event_open` counters (`perf_event_paranoid=2`)**, and **real `jemalloc 5.3.0` (`LD_PRELOAD`)** — **6/6 sweep** vs both `jemalloc` and `std::pmr`! See [docs/benchmarks.md §3.G](docs/benchmarks.md).
 - **One-Command Launcher**: `./start-arenix.sh` (forwards to [scripts/run_studio.sh](scripts/run_studio.sh)) builds C++/React/Rust and starts Arenix Studio with live telemetry.
 - **Phase 1 (P0) Core Upgrades (`feat/phase-1-core`)**: Generated single-source-of-truth `arenix/build_config.hpp` (+ sanitizer parity on `arenix_core_shared`), stack/external buffer SBO constructor (`Region(void*, size_t, ...)` using cold `inline_head_`), `O(1)` tail `try_extend()`, `allocate_zeroed()`, overflow-checked `allocate_array<T>()`, true `2 MiB`-aligned `mmap` THP + `release_unused_pages()` (`MADV_DONTNEED`), `ARENIX_DEBUG_GUARD_PAGES` (`PROT_NONE` trailing page trapping 1-byte overflows with `SIGSEGV`), non-virtual `arenix::RegionAllocator<T>`, and opt-in LIFO destructor-tracking `arenix::ScopedRegion`. Verified across **18 test groups / 7 build modes** with zero hot-path regression (see [docs/benchmarks.md §3.F](docs/benchmarks.md)).
 - **Optional CMake Modes**: `ARENIX_ENABLE_HUGEPAGES`, `ARENIX_DEBUG_POISON` (`0xAA`/`0xDD` use-after-reset detector — verified to catch `std::pmr::unordered_map` use-after-reset!), `ARENIX_DEBUG_GUARD_PAGES`, `ARENIX_BUILD_SHARED` (`libarenix_core.so`).
 - **Multi-Core Scaling (`Workload G`)**: `ThreadLocalRegion` reaches **`3,658.5 M allocs/s`** (`3.66B/s`, **`48.8x` vs `malloc`**) across 8 threads under `ARENIX_MINIMAL_STATS=ON`.
-- **Auto-Detected Baselines & Hardware Counters**: `jemalloc 5.3.0` is installed and benchmarked cleanly via `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2` (`mimalloc` absent, honestly skipped). Linux `perf_event_open` counters are **unlocked** (`perf_event_paranoid=2`) and report live L1d/LLC/branch misses.
+- **Auto-Detected Baselines & Hardware Counters**: `jemalloc 5.3.0` is installed and benchmarked cleanly via `LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2` (`mimalloc` absent, honestly skipped). Linux `perf_event_open` counters activate at `perf_event_paranoid <= 2` or `CAP_PERFMON` (host sysctl resets to `4` on reboot; re-enable with `sudo sysctl kernel.perf_event_paranoid=2`).
 - **FFI & Packaging**: `pkg-config` (`cmake/arenix.pc.in`), Python `ctypes` wrapper ([bindings/python/arenix.py](bindings/python/arenix.py)), safe Rust FFI wrapper ([bindings/rust/](bindings/rust/)), and OS telemetry seam ([studio/src/os_mem.rs](studio/src/os_mem.rs)).
 - **Real-Time Studio**: Authenticated multi-line SSE (`GET /api/stream`, auto-fallback to polling), paper table export (`POST /api/bench/export` for CSV / Markdown / LaTeX), `Ctrl+K` Command Palette, Paper Mode comparison toggle, Workload G scaling chart, `p50/p95/p99` readout, loading skeletons, slab flashes, and `prefers-reduced-motion` support.
 

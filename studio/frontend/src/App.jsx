@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Check,
   CheckCircle2,
+  ChevronRight,
   Command,
   Container,
   Copy,
@@ -22,6 +23,7 @@ import {
   Square,
   Sun,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { MiniSpark, ModernBarChart, ScalingChart, SmoothAreaChart } from './components/Charts.jsx';
@@ -50,7 +52,7 @@ const STATUS_STYLE = {
   OK: { dot: 'bg-emerald-500', text: 'text-emerald-700 dark:text-emerald-400', label: 'Healthy' },
   WARNING: { dot: 'bg-amber-500', text: 'text-amber-700 dark:text-amber-400', label: 'Warning' },
   CRITICAL: { dot: 'bg-rose-500', text: 'text-rose-700 dark:text-rose-400', label: 'Critical' },
-  UNKNOWN: { dot: 'bg-slate-400 dark:bg-zinc-500', text: 'text-slate-600 dark:text-zinc-400', label: 'Restricted' },
+  UNKNOWN: { dot: 'bg-neutral-400 dark:bg-neutral-500', text: 'text-[var(--ink-3)]', label: 'Restricted' },
 };
 
 function useTheme() {
@@ -59,6 +61,9 @@ function useTheme() {
       const saved = localStorage.getItem('arenix-theme');
       if (saved === 'light' || saved === 'dark') return saved;
     } catch {}
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
     return 'light';
   });
 
@@ -110,10 +115,20 @@ export default function App() {
   const etagRef = useRef(null);
   const abortRef = useRef(null);
   const prevSlabSigRef = useRef(null);
+  const toastTimerRef = useRef(null);
+  const flashTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
+  }, []);
 
   const notify = useCallback((text, isError = false) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     setToast({ text, isError });
-    window.setTimeout(() => setToast(null), 4200);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
   const applySnapshot = useCallback((next) => {
@@ -126,8 +141,9 @@ export default function App() {
     if (s) {
       const sig = `${s.active_blocks}:${s.rollbacks}:${s.growth_events}`;
       if (prevSlabSigRef.current && prevSlabSigRef.current !== sig) {
+        if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
         setFlashSlabs(true);
-        window.setTimeout(() => setFlashSlabs(false), 950);
+        flashTimerRef.current = window.setTimeout(() => setFlashSlabs(false), 950);
       }
       prevSlabSigRef.current = sig;
     }
@@ -147,25 +163,28 @@ export default function App() {
     }
   }, []);
 
-  const poll = useCallback(async (forceFresh = false) => {
-    if (abortRef.current) abortRef.current.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    try {
-      const { data: next, meta } = await api('/api/status', {
-        etag: forceFresh ? null : etagRef.current,
-        signal: ctrl.signal,
-      });
-      if (meta.etag) etagRef.current = meta.etag;
-      setNetMeta({ serverMs: meta.serverMs, cache: meta.cache });
-      setLastUpdated(new Date().toLocaleTimeString());
-      if (meta.notModified || !next) return;
-      applySnapshot(next);
-    } catch (err) {
-      if (err?.name === 'AbortError') return;
-      setLastUpdated(`Offline: ${err.message}`);
-    }
-  }, [applySnapshot]);
+  const poll = useCallback(
+    async (forceFresh = false) => {
+      if (abortRef.current) abortRef.current.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      try {
+        const { data: next, meta } = await api('/api/status', {
+          etag: forceFresh ? null : etagRef.current,
+          signal: ctrl.signal,
+        });
+        if (meta.etag) etagRef.current = meta.etag;
+        setNetMeta({ serverMs: meta.serverMs, cache: meta.cache });
+        setLastUpdated(new Date().toLocaleTimeString());
+        if (meta.notModified || !next) return;
+        applySnapshot(next);
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        setLastUpdated(`Offline: ${err.message}`);
+      }
+    },
+    [applySnapshot]
+  );
 
   // Global Ctrl+K / Cmd+K shortcut for Command Palette
   useEffect(() => {
@@ -240,12 +259,14 @@ export default function App() {
 
   const summary = data?.summary || {};
   const cache = data?.cache || {};
+  const tmpfsDir = cache.tmpfs_dir || '/tmp/arenix-cache';
   const liveRunning = Boolean(summary.live_session);
   const hostMem = data?.host_memory || {};
   const cg = data?.cgroup_memory || {};
   const primary = data?.primary || null;
   const stats = primary?.stats || null;
   const regionUtil = stats && stats.total_capacity > 0 ? (stats.used_bytes / stats.total_capacity) * 100 : null;
+  const padPct = stats && stats.used_bytes > 0 ? (stats.alignment_padding / stats.used_bytes) * 100 : null;
   const allocNs = Number(primary?.metrics?.alloc_ns || 0);
   const mallocSpeedup = allocNs > 0 ? Number(primary?.metrics?.malloc_alloc_ns || 0) / allocNs : 0;
   const pmrSpeedup = allocNs > 0 ? Number(primary?.metrics?.pmr_alloc_ns || 0) / allocNs : 0;
@@ -256,6 +277,15 @@ export default function App() {
   const benchScaling = data?.benchmark?.scaling || [];
   const hasMimalloc = Boolean(benchMeta.mimalloc_available);
   const hasJemalloc = Boolean(benchMeta.jemalloc_available);
+
+  const padBadge =
+    padPct === null
+      ? { label: 'Idle', cls: 'bg-[var(--surface-muted)] text-[var(--ink-2)]' }
+      : padPct >= 15
+        ? { label: 'High', cls: 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300' }
+        : padPct >= 5
+          ? { label: 'Elevated', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' }
+          : { label: 'Optimal', cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' };
 
   const filteredChecks = useMemo(() => {
     let list = allChecks;
@@ -289,7 +319,7 @@ export default function App() {
   const hostSpark = useMemo(() => trend.map((p) => p.hostPct), [trend]);
   const padSpark = useMemo(() => trend.map((p) => p.pad), [trend]);
 
-  const toggleLive = async () => {
+  const toggleLive = useCallback(async () => {
     try {
       if (liveRunning) {
         await api('/api/session/stop', { method: 'POST', body: '{}' });
@@ -311,9 +341,9 @@ export default function App() {
     } catch (err) {
       notify(err.message, true);
     }
-  };
+  }, [liveRunning, policy, notify, poll]);
 
-  const runBench = async () => {
+  const runBench = useCallback(async () => {
     setBenchBusy(true);
     try {
       const { meta } = await api('/api/bench/run', {
@@ -331,7 +361,7 @@ export default function App() {
       notify(
         meta.cache === 'TMPFS-HIT'
           ? `Served from RAM tmpfs cache in ${(meta.serverMs ?? 0).toFixed(2)} ms.`
-          : `Benchmark run complete and cached to /tmp/arenix-cache.`
+          : `Benchmark run complete and cached to ${tmpfsDir}.`
       );
       poll(true);
     } catch (err) {
@@ -339,9 +369,9 @@ export default function App() {
     } finally {
       setBenchBusy(false);
     }
-  };
+  }, [wlPick, policy, iters, reps, useBenchCache, tmpfsDir, notify, poll]);
 
-  const clearCache = async () => {
+  const clearCache = useCallback(async () => {
     try {
       const { data: res } = await api('/api/cache/clear', { method: 'POST', body: '{}' });
       etagRef.current = null;
@@ -351,41 +381,44 @@ export default function App() {
     } catch (err) {
       notify(err.message, true);
     }
-  };
+  }, [notify, poll]);
 
-  const exportBench = async (format, copyOnly = false) => {
-    try {
-      const resp = await fetch('/api/bench/export', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ format }),
-      });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || `HTTP ${resp.status}`);
+  const exportBench = useCallback(
+    async (format, copyOnly = false) => {
+      try {
+        const resp = await fetch('/api/bench/export', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ format }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.error || `HTTP ${resp.status}`);
+        }
+        const text = await resp.text();
+        if (copyOnly) {
+          await navigator.clipboard.writeText(text);
+          notify(`Copied ${format.toUpperCase()} benchmark table to clipboard.`);
+        } else {
+          const ext = format === 'markdown' ? 'md' : format === 'latex' ? 'tex' : 'csv';
+          const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `arenix-benchmarks.${ext}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          notify(`Downloaded arenix-benchmarks.${ext}.`);
+        }
+      } catch (err) {
+        notify(err.message, true);
       }
-      const text = await resp.text();
-      if (copyOnly) {
-        await navigator.clipboard.writeText(text);
-        notify(`Copied ${format.toUpperCase()} benchmark table to clipboard.`);
-      } else {
-        const ext = format === 'markdown' ? 'md' : format === 'latex' ? 'tex' : 'csv';
-        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `arenix-benchmarks.${ext}`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        notify(`Downloaded arenix-benchmarks.${ext}.`);
-      }
-    } catch (err) {
-      notify(err.message, true);
-    }
-  };
+    },
+    [notify]
+  );
 
   const paletteActions = useMemo(
     () => [
@@ -394,16 +427,37 @@ export default function App() {
       { id: 'tab-bench', label: 'Go to Benchmarks', group: 'Navigate', icon: Gauge, run: () => setTab('benchmarks') },
       { id: 'tab-checks', label: 'Go to Health Checks', group: 'Navigate', icon: CheckCircle2, run: () => setTab('checks') },
       { id: 'tab-runtime', label: 'Go to Cache & Runtime', group: 'Navigate', icon: Database, run: () => setTab('runtime') },
-      { id: 'act-bench', label: 'Run Benchmarks (A–G)', group: 'Action', icon: Zap, keywords: 'benchmark speed measure', run: () => { setTab('benchmarks'); runBench(); } },
-      { id: 'act-live', label: liveRunning ? 'Pause live collector' : 'Start live collector', group: 'Action', icon: liveRunning ? Square : Play, run: toggleLive },
-      { id: 'act-theme', label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`, group: 'Appearance', icon: theme === 'dark' ? Sun : Moon, run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
+      {
+        id: 'act-bench',
+        label: 'Run Benchmarks (A–G)',
+        group: 'Action',
+        icon: Zap,
+        keywords: 'benchmark speed measure',
+        run: () => {
+          setTab('benchmarks');
+          runBench();
+        },
+      },
+      {
+        id: 'act-live',
+        label: liveRunning ? 'Pause live collector' : 'Start live collector',
+        group: 'Action',
+        icon: liveRunning ? Square : Play,
+        run: toggleLive,
+      },
+      {
+        id: 'act-theme',
+        label: `Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`,
+        group: 'Appearance',
+        icon: theme === 'dark' ? Sun : Moon,
+        run: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
+      },
       { id: 'exp-csv', label: 'Export benchmarks as CSV', group: 'Export', icon: FileSpreadsheet, run: () => exportBench('csv') },
       { id: 'exp-md', label: 'Copy benchmarks as Markdown', group: 'Export', icon: FileText, run: () => exportBench('markdown', true) },
       { id: 'exp-tex', label: 'Download benchmarks as LaTeX', group: 'Export', icon: FileCode2, run: () => exportBench('latex') },
       { id: 'act-clear', label: 'Clear TTL & tmpfs caches', group: 'Cache', icon: Trash2, run: clearCache },
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [liveRunning, theme]
+    [liveRunning, theme, setTheme, runBench, toggleLive, exportBench, clearCache]
   );
 
   const payloadBytes = stats ? Math.max(0, stats.used_bytes - stats.alignment_padding) : 0;
@@ -413,7 +467,7 @@ export default function App() {
     <div className="tw-card overflow-hidden">
       <div className="px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--divider)]">
         <div>
-          <h2 className="text-[15px] font-semibold tracking-tight">Service Health</h2>
+          <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Service Health</h2>
           <p className="text-xs text-[var(--ink-3)] mt-0.5 tabular-nums">
             {summary.ok ?? 0} healthy &middot; {summary.warning ?? 0} warning &middot; {summary.unknown ?? 0} restricted
           </p>
@@ -440,8 +494,9 @@ export default function App() {
                 <button
                   key={id}
                   type="button"
+                  aria-pressed={checkFilter === id}
                   onClick={() => setCheckFilter(id)}
-                  className={`px-3 py-1 cursor-pointer transition-all ${
+                  className={`min-h-[28px] px-3 py-1 cursor-pointer transition-all ${
                     checkFilter === id ? 'tw-seg-active' : 'text-[var(--ink-3)] hover:text-[var(--ink)]'
                   }`}
                 >
@@ -497,26 +552,26 @@ export default function App() {
       <div className="tw-card overflow-hidden">
         <div className="px-6 py-5 border-b border-[var(--divider)] flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-[15px] font-semibold tracking-tight">Region Slab Allocation</h2>
+            <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Region Slab Allocation</h2>
             <p className="text-xs text-[var(--ink-3)] mt-0.5">
               Contiguous 64-byte cache-line-aligned blocks. Select any slab to inspect its exact address and offset.
             </p>
           </div>
           {stats && (
-            <div className="flex flex-wrap items-baseline gap-5 tabular-nums">
+            <div className="flex flex-wrap items-baseline gap-6 tabular-nums">
               <div>
                 <div className="text-[11px] font-medium text-[var(--ink-3)]">Allocated</div>
-                <div className="text-lg font-semibold tracking-tight">{fmtBytes(stats.used_bytes)}</div>
+                <div className="text-lg font-semibold tracking-[-0.02em]">{fmtBytes(stats.used_bytes)}</div>
               </div>
               <div>
                 <div className="text-[11px] font-medium text-[var(--ink-3)]">Padding</div>
-                <div className="text-lg font-semibold tracking-tight text-amber-600 dark:text-amber-400">
+                <div className="text-lg font-semibold tracking-[-0.02em] text-amber-700 dark:text-amber-400">
                   {fmtBytes(stats.alignment_padding)}
                 </div>
               </div>
               <div>
                 <div className="text-[11px] font-medium text-[var(--ink-3)]">Available</div>
-                <div className="text-lg font-semibold tracking-tight text-[var(--ink-2)]">
+                <div className="text-lg font-semibold tracking-[-0.02em] text-[var(--ink-2)]">
                   {fmtBytes(stats.remaining_bytes)}
                 </div>
               </div>
@@ -525,7 +580,6 @@ export default function App() {
         </div>
 
         <div className="p-6 space-y-5">
-          {/* Stripe-style bold segmented composition bar */}
           {stats && (
             <div className="space-y-2.5">
               <div className="h-3.5 w-full rounded-full bg-[var(--surface-muted)] overflow-hidden flex">
@@ -555,7 +609,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Clean per-slab bars */}
           <div className="space-y-2">
             {!primary?.blocks?.length ? (
               <p className="text-sm text-[var(--ink-3)] py-8 text-center">
@@ -573,8 +626,9 @@ export default function App() {
                   <button
                     key={b.index}
                     type="button"
+                    aria-pressed={sel}
                     onClick={() => setSelectedBlock(b.index)}
-                    className={`w-full flex flex-col gap-2 sm:grid sm:grid-cols-[76px_1fr_165px] sm:items-center sm:gap-4 px-3.5 py-2.5 rounded-xl text-left cursor-pointer transition-all ${
+                    className={`w-full flex flex-col gap-2 sm:grid sm:grid-cols-[84px_1fr_165px] sm:items-center sm:gap-4 px-3.5 py-2.5 rounded-xl text-left cursor-pointer transition-all ${
                       flashSlabs ? 'tw-flash ' : ''
                     }${
                       sel
@@ -586,12 +640,12 @@ export default function App() {
                       <span className="font-mono text-xs font-semibold tabular-nums flex items-center gap-1.5 whitespace-nowrap">
                         <span>B{b.index}</span>
                         {b.is_current && (
-                          <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[var(--accent)] text-white font-sans font-semibold">
+                          <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-[var(--accent)] text-white font-sans font-semibold">
                             HEAD
                           </span>
                         )}
                         {b.is_oversized && (
-                          <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-violet-600 text-white font-sans font-semibold">
+                          <span className="text-[9.5px] px-1.5 py-0.5 rounded-md bg-violet-600 text-white font-sans font-semibold">
                             OVR
                           </span>
                         )}
@@ -644,7 +698,7 @@ export default function App() {
         <div className="tw-card overflow-hidden flex flex-col">
           <div className="px-6 py-4 border-b border-[var(--divider)] flex items-center justify-between">
             <div>
-              <h2 className="text-[15px] font-semibold tracking-tight">CLI Readout</h2>
+              <h2 className="text-[15px] font-semibold tracking-[-0.015em]">CLI Readout</h2>
               <p className="text-xs text-[var(--ink-3)]">Copyable plain-text snapshot from arenix-stat</p>
             </div>
             <button
@@ -670,7 +724,7 @@ export default function App() {
         <div className="tw-card overflow-hidden flex flex-col">
           <div className="px-6 py-4 border-b border-[var(--divider)] flex items-center justify-between">
             <div>
-              <h2 className="text-[15px] font-semibold tracking-tight">Lifecycle Events</h2>
+              <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Lifecycle Events</h2>
               <p className="text-xs text-[var(--ink-3)]">Recent 32 transitions from the ring buffer</p>
             </div>
             <span className="text-xs font-mono tabular-nums text-[var(--ink-3)]">{events.length} / 32</span>
@@ -679,10 +733,10 @@ export default function App() {
             <table className="w-full text-left border-collapse text-xs">
               <thead className="sticky top-0 bg-[var(--surface)] border-b border-[var(--divider)] text-[11px] font-medium uppercase tracking-wider text-[var(--ink-3)]">
                 <tr>
-                  <th className="py-2.5 px-6">Seq</th>
-                  <th className="py-2.5 px-4">Transition</th>
-                  <th className="py-2.5 px-4 text-right">Size</th>
-                  <th className="py-2.5 px-6 text-right">Slabs</th>
+                  <th scope="col" className="py-2.5 px-6">Seq</th>
+                  <th scope="col" className="py-2.5 px-4">Transition</th>
+                  <th scope="col" className="py-2.5 px-4 text-right">Size</th>
+                  <th scope="col" className="py-2.5 px-6 text-right">Slabs</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--divider)] font-mono tabular-nums">
@@ -724,12 +778,13 @@ export default function App() {
           <div className="px-6 py-5 border-b border-[var(--divider)] flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="flex flex-wrap items-center gap-3">
-                <h2 className="text-[15px] font-semibold tracking-tight">Workloads A–G Benchmark Lab</h2>
+                <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Workloads A–G Benchmark Lab</h2>
                 <div className="tw-seg inline-flex text-[11px] font-medium">
                   <button
                     type="button"
+                    aria-pressed={benchMode === 'live'}
                     onClick={() => setBenchMode('live')}
-                    className={`px-2.5 py-1 cursor-pointer transition-all ${
+                    className={`min-h-[28px] px-3 py-1 cursor-pointer transition-all ${
                       benchMode === 'live' ? 'tw-seg-active' : 'text-[var(--ink-3)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -737,8 +792,9 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={benchMode === 'paper'}
                     onClick={() => setBenchMode('paper')}
-                    className={`px-2.5 py-1 cursor-pointer transition-all ${
+                    className={`min-h-[28px] px-3 py-1 cursor-pointer transition-all ${
                       benchMode === 'paper' ? 'tw-seg-active' : 'text-[var(--ink-3)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -796,29 +852,30 @@ export default function App() {
           </div>
 
           <div className="p-6 space-y-6">
-            {/* Percentile & Export Bar */}
             {benchWorkloads.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--divider)]">
-                <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
-                  {[
-                    ['p50 mean', avg(p50Vals)],
-                    ['p95 mean', avg(p95Vals)],
-                    ['p99 mean', avg(p99Vals)],
-                  ].map(([lbl, v]) => (
-                    <span key={lbl} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--surface-muted)]">
-                      <span className="font-sans text-[var(--ink-3)] font-medium">{lbl}</span>
-                      <span className="font-semibold text-[var(--ink)]">{v.toFixed(2)} ns</span>
-                    </span>
-                  ))}
-                </div>
+              <div className={`flex flex-wrap items-center gap-4 pb-4 border-b border-[var(--divider)] ${benchMode === 'live' ? 'justify-between' : 'justify-end'}`}>
+                {benchMode === 'live' && (
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono tabular-nums">
+                    {[
+                      ['p50 mean', avg(p50Vals)],
+                      ['p95 mean', avg(p95Vals)],
+                      ['p99 mean', avg(p99Vals)],
+                    ].map(([lbl, v]) => (
+                      <span key={lbl} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--surface-muted)]">
+                        <span className="font-sans text-[var(--ink-3)] font-medium">{lbl}</span>
+                        <span className="font-semibold text-[var(--ink)]">{v.toFixed(2)} ns</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => exportBench('csv')} className="tw-btn-secondary h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                  <button type="button" onClick={() => exportBench('csv')} className="tw-btn-secondary h-8 px-3 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
                     <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
                   </button>
-                  <button type="button" onClick={() => exportBench('markdown', true)} className="tw-btn-secondary h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                  <button type="button" onClick={() => exportBench('markdown', true)} className="tw-btn-secondary h-8 px-3 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
                     <FileText className="w-3.5 h-3.5" /> Copy MD
                   </button>
-                  <button type="button" onClick={() => exportBench('latex')} className="tw-btn-secondary h-8 px-2.5 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                  <button type="button" onClick={() => exportBench('latex')} className="tw-btn-secondary h-8 px-3 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer">
                     <FileCode2 className="w-3.5 h-3.5" /> LaTeX
                   </button>
                 </div>
@@ -834,13 +891,13 @@ export default function App() {
                   <table className="w-full text-left border-collapse text-xs tabular-nums whitespace-nowrap">
                     <thead>
                       <tr className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-3)] border-b border-[var(--divider)]">
-                        <th className="py-3 pr-4">Workload</th>
-                        <th className="py-3 px-4 text-right">Default (ns)</th>
-                        <th className="py-3 px-4 text-right">MinimalStats (ns)</th>
-                        <th className="py-3 px-4 text-right">std::pmr (ns)</th>
-                        <th className="py-3 px-4 text-right">malloc (ns)</th>
-                        <th className="py-3 px-4 text-right">vs std::pmr</th>
-                        <th className="py-3 pl-4 text-right">vs malloc</th>
+                        <th scope="col" className="py-3 pr-4">Workload</th>
+                        <th scope="col" className="py-3 px-4 text-right">Default (ns)</th>
+                        <th scope="col" className="py-3 px-4 text-right">MinimalStats (ns)</th>
+                        <th scope="col" className="py-3 px-4 text-right">std::pmr (ns)</th>
+                        <th scope="col" className="py-3 px-4 text-right">malloc (ns)</th>
+                        <th scope="col" className="py-3 px-4 text-right">vs std::pmr</th>
+                        <th scope="col" className="py-3 pl-4 text-right">vs malloc</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--divider)] font-mono">
@@ -854,7 +911,7 @@ export default function App() {
                           <td className="py-3.5 px-4 text-right font-semibold text-[var(--accent-ink)]">{row.minimalNs.toFixed(2)}</td>
                           <td className="py-3.5 px-4 text-right text-[var(--ink-2)]">{row.pmrNs.toFixed(2)}</td>
                           <td className="py-3.5 px-4 text-right text-[var(--ink-2)]">{row.mallocNs.toFixed(2)}</td>
-                          <td className="py-3.5 px-4 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                          <td className="py-3.5 px-4 text-right font-semibold text-emerald-700 dark:text-emerald-400">
                             {(row.pmrNs / row.minimalNs).toFixed(2)}x faster
                           </td>
                           <td className="py-3.5 pl-4 text-right font-semibold">{(row.mallocNs / row.minimalNs).toFixed(1)}x</td>
@@ -866,22 +923,22 @@ export default function App() {
               </div>
             ) : (
               <>
-                <ModernBarChart workloads={benchWorkloads} />
+                <ModernBarChart workloads={benchWorkloads} hasScalingOnly={benchScaling.length > 0} />
                 {benchWorkloads.length > 0 && (
                   <div className="overflow-x-auto border-t border-[var(--divider)] -mx-6 px-6 pt-4">
                     <table className="w-full text-left border-collapse text-xs tabular-nums whitespace-nowrap">
                       <thead>
                         <tr className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-3)] border-b border-[var(--divider)]">
-                          <th className="py-3 pr-4">Workload</th>
-                          <th className="py-3 px-4 text-right">Arenix median</th>
-                          <th className="py-3 px-4 text-right">p95 / p99</th>
-                          <th className="py-3 px-4 text-right">Stddev</th>
-                          <th className="py-3 px-4 text-right">std::pmr</th>
-                          <th className="py-3 px-4 text-right">malloc</th>
-                          {hasMimalloc && <th className="py-3 px-4 text-right">mimalloc</th>}
-                          {hasJemalloc && <th className="py-3 px-4 text-right">jemalloc</th>}
-                          <th className="py-3 px-4 text-right">vs malloc</th>
-                          <th className="py-3 pl-4 text-right">Winner</th>
+                          <th scope="col" className="py-3 pr-4">Workload</th>
+                          <th scope="col" className="py-3 px-4 text-right">Arenix median</th>
+                          <th scope="col" className="py-3 px-4 text-right">p95 / p99</th>
+                          <th scope="col" className="py-3 px-4 text-right">Stddev</th>
+                          <th scope="col" className="py-3 px-4 text-right">std::pmr</th>
+                          <th scope="col" className="py-3 px-4 text-right">malloc</th>
+                          {hasMimalloc && <th scope="col" className="py-3 px-4 text-right">mimalloc</th>}
+                          {hasJemalloc && <th scope="col" className="py-3 px-4 text-right">jemalloc</th>}
+                          <th scope="col" className="py-3 px-4 text-right">vs malloc</th>
+                          <th scope="col" className="py-3 pl-4 text-right">Winner</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--divider)] font-mono">
@@ -927,10 +984,9 @@ export default function App() {
           </div>
         </div>
 
-        {/* Workload G Multi-Core Scaling Card */}
         <div className="tw-card overflow-hidden">
           <div className="px-6 py-4 border-b border-[var(--divider)]">
-            <h2 className="text-[15px] font-semibold tracking-tight">Workload G — Multi-Core Scaling</h2>
+            <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Workload G — Multi-Core Scaling</h2>
             <p className="text-xs text-[var(--ink-3)] mt-0.5">
               Lock-free <code className="font-mono">ThreadLocalRegion</code> (<code className="font-mono">alignas(64)</code>) aggregate throughput vs <code className="font-mono">malloc+free</code>
             </p>
@@ -942,12 +998,12 @@ export default function App() {
                 <table className="w-full text-left border-collapse text-xs tabular-nums whitespace-nowrap">
                   <thead>
                     <tr className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-3)] border-b border-[var(--divider)]">
-                      <th className="py-2.5 pr-4">Threads</th>
-                      <th className="py-2.5 px-4 text-right">Arenix M/s</th>
-                      <th className="py-2.5 px-4 text-right">Arenix Eff.</th>
-                      <th className="py-2.5 px-4 text-right">malloc M/s</th>
-                      <th className="py-2.5 px-4 text-right">malloc Eff.</th>
-                      <th className="py-2.5 pl-4 text-right">Speedup</th>
+                      <th scope="col" className="py-2.5 pr-4">Threads</th>
+                      <th scope="col" className="py-2.5 px-4 text-right">Arenix M/s</th>
+                      <th scope="col" className="py-2.5 px-4 text-right">Arenix Eff.</th>
+                      <th scope="col" className="py-2.5 px-4 text-right">malloc M/s</th>
+                      <th scope="col" className="py-2.5 px-4 text-right">malloc Eff.</th>
+                      <th scope="col" className="py-2.5 pl-4 text-right">Speedup</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--divider)] font-mono">
@@ -978,7 +1034,7 @@ export default function App() {
       <div className="tw-card overflow-hidden">
         <div className="px-6 py-4 border-b border-[var(--divider)] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold tracking-tight">Cache Architecture</h2>
+            <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Cache Architecture</h2>
             <p className="text-xs text-[var(--ink-3)] mt-0.5">Live telemetry across all 5 caching and locality layers</p>
           </div>
           <button
@@ -993,10 +1049,10 @@ export default function App() {
           <table className="w-full text-left border-collapse text-[13px]">
             <thead>
               <tr className="text-[11px] font-medium uppercase tracking-wider text-[var(--ink-3)] border-b border-[var(--divider)]">
-                <th className="py-3 px-6">Layer</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4">Live Metric</th>
-                <th className="py-3 px-6">Mechanism</th>
+                <th scope="col" className="py-3 px-6">Layer</th>
+                <th scope="col" className="py-3 px-4">Status</th>
+                <th scope="col" className="py-3 px-4">Live Metric</th>
+                <th scope="col" className="py-3 px-6">Mechanism</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--divider)]">
@@ -1027,7 +1083,7 @@ export default function App() {
                   {cache.tmpfs_files ?? 0} file(s) &middot; {fmtBytes(cache.tmpfs_bytes ?? 0)} &middot; {cache.tmpfs_hits ?? 0} hit
                 </td>
                 <td className="py-3.5 px-6 text-xs text-[var(--ink-2)]">
-                  Persists benchmark JSON atomically in <code className="font-mono">{cache.tmpfs_dir || '/tmp/arenix-cache'}</code>; pre-warms on startup.
+                  Persists benchmark JSON atomically in <code className="font-mono">{tmpfsDir}</code>; pre-warms on startup.
                 </td>
               </tr>
               <tr className="hover:bg-[var(--surface-hover)]">
@@ -1045,10 +1101,10 @@ export default function App() {
         <div className="tw-card overflow-hidden">
           <div className="px-6 py-4 border-b border-[var(--divider)] flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[var(--ink-3)]" />
-            <h2 className="text-[15px] font-semibold tracking-tight">Host Memory</h2>
+            <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Host Memory</h2>
           </div>
           <div className="p-6 space-y-4">
-            <div className="text-3xl font-semibold tracking-tight tabular-nums">
+            <div className="text-[32px] leading-none font-semibold tracking-[-0.035em] tabular-nums">
               {hostMem.total_kib ? `${Number(hostMem.used_pct || 0).toFixed(1)}%` : '—'}
               <span className="text-sm font-normal text-[var(--ink-3)] ml-2">used</span>
             </div>
@@ -1071,10 +1127,10 @@ export default function App() {
         <div className="tw-card overflow-hidden">
           <div className="px-6 py-4 border-b border-[var(--divider)] flex items-center gap-2">
             <Container className="w-4 h-4 text-[var(--ink-3)]" />
-            <h2 className="text-[15px] font-semibold tracking-tight">Docker Runtime (cgroup v2)</h2>
+            <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Docker Runtime (cgroup v2)</h2>
           </div>
           <div className="p-6 space-y-4">
-            <div className="text-3xl font-semibold tracking-tight tabular-nums">
+            <div className="text-[32px] leading-none font-semibold tracking-[-0.035em] tabular-nums">
               {cg.active && cg.max_bytes ? `${Number(cg.used_pct || 0).toFixed(1)}%` : 'Host'}
               <span className="text-sm font-normal text-[var(--ink-3)] ml-2">
                 {cg.active && cg.max_bytes ? `of ${fmtBytes(cg.max_bytes)}` : 'unconstrained'}
@@ -1099,12 +1155,12 @@ export default function App() {
 
       <div className="tw-card p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 text-xs">
         {[
-          [ShieldCheck, 'Loopback-Only Binding', '127.0.0.1:7878 only — non-loopback addresses are rejected at startup.'],
+          [ShieldCheck, 'Loopback-Only Binding', `${data?.security?.bind || '127.0.0.1:7878'} only — non-loopback addresses are rejected at startup.`],
           [Database, 'User-Isolated Telemetry', '/tmp/arenix-<uid> (0700 dir, 0600 files, O_NOFOLLOW atomic rename).'],
           [CheckCircle2, 'Hardened Sandbox', 'Non-root UID 1000, read_only rootfs, cap_drop ALL, no /dev/mem.'],
         ].map(([Icon, title, desc]) => (
           <div key={title} className="flex gap-3">
-            <div className="w-8 h-8 rounded-lg bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink-2)]">
+            <div className="w-8 h-8 rounded-xl bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink-2)]">
               <Icon className="w-4 h-4" />
             </div>
             <div>
@@ -1119,19 +1175,21 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Translucent Vercel / Linear style top bar */}
-      <header className="sticky top-0 z-30 bg-[var(--surface)]/85 backdrop-blur-md border-b border-[var(--divider)]">
-        <div className="w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <a href="#main-content" className="skip-link">Skip to content</a>
+
+      {/* Frosted macOS-style toolbar */}
+      <header className="sticky top-0 z-30 tw-header">
+        <div className="w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-5 xl:gap-6 min-w-0">
             <button
               type="button"
               onClick={() => setTab('overview')}
-              className="flex items-center gap-2.5 cursor-pointer shrink-0"
+              className="flex items-center gap-2.5 cursor-pointer shrink-0 rounded-full pr-1"
             >
-              <span className="w-7 h-7 rounded-lg bg-[var(--btn-bg)] text-[var(--btn-fg)] flex items-center justify-center text-xs font-bold tracking-tight">
+              <span className="w-7 h-7 rounded-[9px] bg-[var(--btn-bg)] text-[var(--btn-fg)] flex items-center justify-center text-xs font-bold tracking-tight shadow-sm">
                 A
               </span>
-              <span className="text-[15px] font-semibold tracking-tight">Arenix</span>
+              <span className="text-[15px] font-semibold tracking-[-0.02em]">Arenix</span>
             </button>
 
             <nav aria-label="Main navigation" className="hidden lg:flex tw-seg items-center shrink-0">
@@ -1141,8 +1199,9 @@ export default function App() {
                   <button
                     key={t.id}
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => setTab(t.id)}
-                    className={`px-3 py-1.5 text-xs font-medium cursor-pointer transition-all whitespace-nowrap ${
+                    className={`min-h-[28px] px-3.5 py-1.5 text-xs font-medium cursor-pointer transition-all whitespace-nowrap inline-flex items-center ${
                       active ? 'tw-seg-active' : 'text-[var(--ink-3)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -1155,7 +1214,7 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface-muted)] text-[11px] font-mono tabular-nums text-[var(--ink-2)]">
-              <span className={`w-1.5 h-1.5 rounded-full ${streamMode === 'SSE' ? 'bg-emerald-500' : liveRunning ? 'bg-amber-500' : 'bg-slate-400'}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${streamMode === 'SSE' ? 'bg-emerald-500' : liveRunning ? 'bg-amber-500' : 'bg-neutral-400'}`} />
               {streamMode}
               {netMeta.serverMs !== null && streamMode !== 'SSE' ? ` · ${netMeta.serverMs.toFixed(2)} ms` : ''}
             </span>
@@ -1204,7 +1263,7 @@ export default function App() {
               type="button"
               disabled={benchBusy}
               onClick={runBench}
-              className="tw-btn-primary h-8 px-3.5 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className="tw-btn-primary h-8 px-3.5 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Zap className="w-3.5 h-3.5" />
               <span>{benchBusy ? 'Running…' : 'Run bench'}</span>
@@ -1212,34 +1271,36 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile / tablet tabs (< 1024px) */}
-        <div className="lg:hidden px-4 sm:px-6 pb-3 flex gap-1.5 overflow-x-auto no-scrollbar">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
-                tab === t.id ? 'bg-[var(--btn-bg)] text-[var(--btn-fg)]' : 'bg-[var(--surface-muted)] text-[var(--ink-2)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <nav aria-label="Mobile navigation" className="lg:hidden px-4 sm:px-6 pb-2.5 flex gap-1.5 overflow-x-auto no-scrollbar">
+          {TABS.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setTab(t.id)}
+                className={`min-h-[30px] px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  active ? 'bg-[var(--btn-bg)] text-[var(--btn-fg)]' : 'bg-[var(--surface-muted)] text-[var(--ink-2)]'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
-      <main className="flex-1 w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
-        {/* Crisp page header */}
+      <main id="main-content" tabIndex={-1} className="flex-1 w-full max-w-[1680px] mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-9 space-y-6 focus:outline-none">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-2 text-xs text-[var(--ink-3)] font-medium mb-1">
-              <span className={`w-2 h-2 rounded-full ${liveRunning ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+              <span className={`w-1.5 h-1.5 rounded-full ${liveRunning ? 'bg-emerald-500' : 'bg-neutral-400'}`} />
               <span>{liveRunning ? 'Live telemetry active' : 'Snapshot idle'}</span>
               <span>&middot;</span>
               <span className="font-mono">{data?.security?.bind || '127.0.0.1:7878'}</span>
             </div>
-            <h1 className="text-2xl font-bold tracking-[-0.03em] text-[var(--ink)]">
+            <h1 className="text-[28px] leading-tight font-bold tracking-[-0.03em] text-[var(--ink)]">
               {tab === 'overview' && 'System Overview'}
               {tab === 'memory' && 'Memory Map'}
               {tab === 'benchmarks' && 'Benchmarks'}
@@ -1251,7 +1312,7 @@ export default function App() {
           <a
             href="/api/report"
             download="arenix-report.json"
-            className="tw-btn-secondary h-8 px-3 text-xs font-medium inline-flex items-center gap-1.5"
+            className="tw-btn-secondary h-8 px-3.5 text-xs font-medium inline-flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" />
             Export JSON
@@ -1262,23 +1323,30 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className={`px-4 py-3 rounded-xl text-xs font-medium flex items-center justify-between ${
+            className={`px-4 py-2.5 rounded-2xl text-xs font-medium flex items-center justify-between gap-3 ${
               toast.isError
-                ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-500/25'
+                ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200 dark:bg-rose-500/12 dark:text-rose-300 dark:ring-rose-500/25'
                 : 'bg-[var(--surface)] text-[var(--ink)] shadow-sm ring-1 ring-[var(--ring-strong)]'
             }`}
           >
             <span>{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              aria-label="Dismiss notification"
+              className="p-1 rounded-full hover:bg-[var(--surface-muted)] cursor-pointer text-[var(--ink-3)] hover:text-[var(--ink)]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
         {tab === 'overview' && (
           <div className="space-y-6">
-            {/* Loading skeletons on cold boot */}
             {!data ? (
               <section aria-label="Loading telemetry" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
                 {[0, 1, 2, 3].map((k) => (
-                  <div key={k} className="tw-card p-5 space-y-4">
+                  <div key={k} className="tw-card p-6 space-y-4">
                     <div className="tw-skeleton h-3 w-24" />
                     <div className="tw-skeleton h-8 w-32" />
                     <div className="tw-skeleton h-9 w-full" />
@@ -1286,116 +1354,142 @@ export default function App() {
                 ))}
               </section>
             ) : (
-            /* 4 Hero KPI Cards (Stripe / Vercel aesthetic) */
-            <section aria-label="Key performance metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
-              <div className="tw-card tw-card-hover p-5 flex flex-col justify-between gap-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--ink-2)]">Alloc Latency</span>
-                  <span className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-ink)] flex items-center justify-center">
-                    <Zap className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-                <div>
-                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-                    <span className="text-[28px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
-                      {allocNs > 0 ? `${allocNs.toFixed(2)}` : '—'}
+              <section aria-label="Key performance metrics" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+                <button
+                  type="button"
+                  onClick={() => setTab('benchmarks')}
+                  className="tw-card tw-card-interactive p-5 flex flex-col justify-between gap-4 group"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="text-xs font-medium text-[var(--ink-2)] flex items-center gap-1">
+                      Alloc Latency
+                      <ChevronRight className="w-3 h-3 text-[var(--ink-3)] opacity-0 group-hover:opacity-100 transition-opacity" />
                     </span>
-                    <span className="text-sm text-[var(--ink-3)] font-medium">ns</span>
-                    {mallocSpeedup > 0 && (
-                      <span className="ml-auto inline-flex items-center gap-0.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 whitespace-nowrap">
-                        <ArrowUpRight className="w-3 h-3" />
-                        {mallocSpeedup.toFixed(1)}x vs malloc
-                      </span>
-                    )}
+                    <span className="w-7 h-7 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-ink)] flex items-center justify-center">
+                      <Zap className="w-3.5 h-3.5" />
+                    </span>
                   </div>
-                  <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
-                    {pmrSpeedup > 0 ? `${pmrSpeedup.toFixed(2)}x vs std::pmr` : 'Waiting for telemetry'}
-                  </p>
-                </div>
-                <MiniSpark values={allocSpark} color="var(--series-1)" />
-              </div>
+                  <div className="w-full">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                      <span className="text-[32px] leading-none font-semibold tracking-[-0.035em] tabular-nums">
+                        {allocNs > 0 ? `${allocNs.toFixed(2)}` : '—'}
+                      </span>
+                      <span className="text-sm text-[var(--ink-3)] font-medium">ns</span>
+                      {mallocSpeedup > 0 && (
+                        <span className="ml-auto inline-flex items-center gap-0.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 whitespace-nowrap">
+                          <ArrowUpRight className="w-3 h-3" />
+                          {mallocSpeedup.toFixed(1)}x vs malloc
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
+                      {pmrSpeedup > 0 ? `${pmrSpeedup.toFixed(2)}x vs std::pmr` : 'Waiting for telemetry'}
+                    </p>
+                  </div>
+                  <MiniSpark values={allocSpark} color="var(--series-1)" />
+                </button>
 
-              <div className="tw-card tw-card-hover p-5 flex flex-col justify-between gap-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--ink-2)]">Region Utilization</span>
-                  <span className="w-7 h-7 rounded-lg bg-[var(--surface-muted)] text-[var(--ink-2)] flex items-center justify-center">
-                    <Layers className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-                <div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-[28px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
-                      {regionUtil !== null ? `${regionUtil.toFixed(1)}` : '—'}
+                <button
+                  type="button"
+                  onClick={() => setTab('memory')}
+                  className="tw-card tw-card-interactive p-5 flex flex-col justify-between gap-4 group"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="text-xs font-medium text-[var(--ink-2)] flex items-center gap-1">
+                      Region Utilization
+                      <ChevronRight className="w-3 h-3 text-[var(--ink-3)] opacity-0 group-hover:opacity-100 transition-opacity" />
                     </span>
-                    <span className="text-sm text-[var(--ink-3)] font-medium">%</span>
-                    {stats && (
+                    <span className="w-7 h-7 rounded-xl bg-[var(--surface-muted)] text-[var(--ink-2)] flex items-center justify-center">
+                      <Layers className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="w-full">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[32px] leading-none font-semibold tracking-[-0.035em] tabular-nums">
+                        {regionUtil !== null ? `${regionUtil.toFixed(1)}` : '—'}
+                      </span>
+                      <span className="text-sm text-[var(--ink-3)] font-medium">%</span>
+                      {stats && (
+                        <span className="ml-auto text-[11px] font-medium font-mono px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[var(--ink-2)]">
+                          {stats.active_blocks} slabs
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
+                      {stats ? `${fmtBytes(stats.used_bytes)} of ${fmtBytes(stats.total_capacity)}` : 'No active snapshot'}
+                    </p>
+                  </div>
+                  <MiniSpark values={utilSpark} max={100} color="var(--series-1)" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('memory')}
+                  className="tw-card tw-card-interactive p-5 flex flex-col justify-between gap-4 group"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="text-xs font-medium text-[var(--ink-2)] flex items-center gap-1">
+                      Alignment Overhead
+                      <ChevronRight className="w-3 h-3 text-[var(--ink-3)] opacity-0 group-hover:opacity-100 transition-opacity" />
+                    </span>
+                    <span className="w-7 h-7 rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-500/14 dark:text-amber-400 flex items-center justify-center">
+                      <Gauge className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="w-full">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[32px] leading-none font-semibold tracking-[-0.035em] tabular-nums">
+                        {padPct !== null ? padPct.toFixed(2) : '—'}
+                      </span>
+                      <span className="text-sm text-[var(--ink-3)] font-medium">%</span>
+                      <span className={`ml-auto text-[11px] font-medium px-2 py-0.5 rounded-full ${padBadge.cls}`}>
+                        {padBadge.label}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
+                      {stats ? `${fmtBytes(stats.alignment_padding)} padding` : '64 B slab aligned'}
+                    </p>
+                  </div>
+                  <MiniSpark values={padSpark} max={10} color="var(--series-pad)" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('runtime')}
+                  className="tw-card tw-card-interactive p-5 flex flex-col justify-between gap-4 group"
+                >
+                  <div className="flex items-center justify-between w-full">
+                    <span className="text-xs font-medium text-[var(--ink-2)] flex items-center gap-1">
+                      Cache &amp; System
+                      <ChevronRight className="w-3 h-3 text-[var(--ink-3)] opacity-0 group-hover:opacity-100 transition-opacity" />
+                    </span>
+                    <span className="w-7 h-7 rounded-xl bg-[var(--surface-muted)] text-[var(--ink-2)] flex items-center justify-center">
+                      <Activity className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+                  <div className="w-full">
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-[32px] leading-none font-semibold tracking-[-0.035em] tabular-nums">
+                        {summary.ok ?? 0}
+                      </span>
+                      <span className="text-sm text-[var(--ink-3)] font-medium">/ {allChecks.length || 0} ok</span>
                       <span className="ml-auto text-[11px] font-medium font-mono px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[var(--ink-2)]">
-                        {stats.active_blocks} slabs
+                        {Number(cache.hit_rate_pct || 0).toFixed(0)}% hit
                       </span>
-                    )}
+                    </div>
+                    <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
+                      Docker {cg.active && cg.max_bytes ? `${fmtBytes(cg.current_bytes)} / ${fmtBytes(cg.max_bytes)}` : 'host mode'}
+                    </p>
                   </div>
-                  <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
-                    {stats ? `${fmtBytes(stats.used_bytes)} of ${fmtBytes(stats.total_capacity)}` : 'No active snapshot'}
-                  </p>
-                </div>
-                <MiniSpark values={utilSpark} max={100} color="var(--series-1)" />
-              </div>
-
-              <div className="tw-card tw-card-hover p-5 flex flex-col justify-between gap-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--ink-2)]">Alignment Overhead</span>
-                  <span className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 dark:bg-amber-500/12 dark:text-amber-400 flex items-center justify-center">
-                    <Gauge className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-                <div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-[28px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
-                      {stats && stats.used_bytes > 0 ? ((stats.alignment_padding / stats.used_bytes) * 100).toFixed(2) : '—'}
-                    </span>
-                    <span className="text-sm text-[var(--ink-3)] font-medium">%</span>
-                    <span className="ml-auto text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                      Optimal
-                    </span>
-                  </div>
-                  <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
-                    {stats ? `${fmtBytes(stats.alignment_padding)} padding` : '64 B slab aligned'}
-                  </p>
-                </div>
-                <MiniSpark values={padSpark} max={10} color="var(--series-pad)" />
-              </div>
-
-              <div className="tw-card tw-card-hover p-5 flex flex-col justify-between gap-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--ink-2)]">Cache &amp; System</span>
-                  <span className="w-7 h-7 rounded-lg bg-[var(--surface-muted)] text-[var(--ink-2)] flex items-center justify-center">
-                    <Activity className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-                <div>
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-[28px] leading-none font-semibold tracking-[-0.03em] tabular-nums">
-                      {summary.ok ?? 0}
-                    </span>
-                    <span className="text-sm text-[var(--ink-3)] font-medium">/ {allChecks.length || 0} ok</span>
-                    <span className="ml-auto text-[11px] font-medium font-mono px-2 py-0.5 rounded-full bg-[var(--surface-muted)] text-[var(--ink-2)]">
-                      {Number(cache.hit_rate_pct || 0).toFixed(0)}% hit
-                    </span>
-                  </div>
-                  <p className="text-xs text-[var(--ink-3)] mt-1.5 font-mono tabular-nums">
-                    Docker {cg.active && cg.max_bytes ? `${fmtBytes(cg.current_bytes)} / ${fmtBytes(cg.max_bytes)}` : 'host mode'}
-                  </p>
-                </div>
-                <MiniSpark values={hostSpark} max={100} color="var(--series-1)" />
-              </div>
-            </section>
+                  <MiniSpark values={hostSpark} max={100} color="var(--series-1)" />
+                </button>
+              </section>
             )}
 
-            {/* Smooth Spline Charts */}
             <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="tw-card p-6 space-y-4">
                 <div>
-                  <h2 className="text-[15px] font-semibold tracking-tight">Utilization &amp; Padding</h2>
+                  <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Utilization &amp; Padding</h2>
                   <p className="text-xs text-[var(--ink-3)] mt-0.5">Hover chart to inspect historical readings</p>
                 </div>
                 <SmoothAreaChart
@@ -1412,7 +1506,7 @@ export default function App() {
 
               <div className="tw-card p-6 space-y-4">
                 <div>
-                  <h2 className="text-[15px] font-semibold tracking-tight">Allocation Latency</h2>
+                  <h2 className="text-[15px] font-semibold tracking-[-0.015em]">Allocation Latency</h2>
                   <p className="text-xs text-[var(--ink-3)] mt-0.5">Arenix bump allocation vs std::pmr baseline</p>
                 </div>
                 <SmoothAreaChart
@@ -1441,7 +1535,7 @@ export default function App() {
       <footer className="border-t border-[var(--divider)] py-5 px-4 sm:px-6 lg:px-8 mt-6">
         <div className="w-full max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-3)]">
           <span>Arenix Studio &middot; Last updated {lastUpdated}</span>
-          <span className="font-mono text-[11px]">Loopback only &middot; Zero external requests &middot; Built with React &amp; Tailwind CSS</span>
+          <span className="font-mono text-[11px]">Loopback only &middot; Zero external requests &middot; React 19 &amp; Tailwind CSS v4</span>
         </div>
       </footer>
 

@@ -191,10 +191,12 @@ pub fn read_request_buffered(reader: &mut BufReader<&mut TcpStream>) -> Result<O
         }
     }
 
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let content_len: usize = match headers.get("content-length") {
+        None => 0,
+        Some(v) => v
+            .parse::<usize>()
+            .map_err(|_| "invalid content-length".to_string())?,
+    };
     if content_len > MAX_BODY_BYTES {
         return Err("request body too large".to_string());
     }

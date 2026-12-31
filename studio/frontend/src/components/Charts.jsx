@@ -40,7 +40,7 @@ export const MiniSpark = memo(function MiniSpark({ values, color = 'var(--series
   const h = 36;
   if (!values || values.length < 2) {
     return (
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-9 opacity-30" aria-hidden="true">
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-9 opacity-35" aria-hidden="true">
         <line x1="0" y1={h - 6} x2={w} y2={h - 6} stroke={color} strokeWidth="1.5" strokeDasharray="3 4" />
       </svg>
     );
@@ -50,21 +50,30 @@ export const MiniSpark = memo(function MiniSpark({ values, color = 'var(--series
   const span = Math.max(1, hi - lo);
   const pts = values.map((v, i) => ({
     x: (i / (values.length - 1)) * w,
-    y: h - 4 - ((v - lo) / span) * (h - 9),
+    y: h - 5 - ((v - lo) / span) * (h - 11),
   }));
   const d = smoothPath(pts);
+  const last = pts[pts.length - 1];
   const area = `${d} L${w},${h} L0,${h} Z`;
+  const dotTopPct = (last.y / h) * 100;
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-9 block" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={color} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={area} fill={`url(#${gradId})`} />
-      <path d={d} fill="none" stroke={color} strokeWidth="1.8" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-    </svg>
+    <div className="relative w-full h-9 pr-1">
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-full block" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.2" />
+            <stop offset="100%" stopColor={color} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={area} fill={`url(#${gradId})`} />
+        <path d={d} fill="none" stroke={color} strokeWidth="1.9" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <span
+        aria-hidden="true"
+        className="w-2 h-2 rounded-full ring-2 ring-[var(--surface)] absolute right-0 -translate-y-1/2 pointer-events-none"
+        style={{ top: `${dotTopPct.toFixed(1)}%`, backgroundColor: color }}
+      />
+    </div>
   );
 });
 
@@ -80,7 +89,7 @@ export const SmoothAreaChart = memo(function SmoothAreaChart({
 
   const w = 640;
   const h = 216;
-  const padL = 44;
+  const padL = 48;
   const padR = 14;
   const padT = 16;
   const padB = 26;
@@ -118,8 +127,8 @@ export const SmoothAreaChart = memo(function SmoothAreaChart({
             </div>
           ))}
         </div>
-        <span className="text-[11px] font-mono tabular-nums text-[var(--ink-3)]">
-          {activePt ? (hoverIdx !== null ? `Sample #${activeIdx + 1}` : 'Latest reading') : 'Waiting…'}
+        <span className="text-[11px] font-mono tabular-nums text-[var(--ink-3)] px-2 py-0.5 rounded-full bg-[var(--surface-muted)]">
+          {activePt ? (hoverIdx !== null ? `Sample #${activeIdx + 1}` : 'Live') : 'Waiting…'}
         </span>
       </div>
 
@@ -161,10 +170,10 @@ export const SmoothAreaChart = memo(function SmoothAreaChart({
                 strokeDasharray={t === 0 ? undefined : '3 4'}
               />
               <text
-                x={padL - 9}
+                x={padL - 10}
                 y={y + 3.5}
                 textAnchor="end"
-                fontSize="10"
+                fontSize="10.5"
                 fill="var(--ink-3)"
                 className="font-mono tabular-nums"
               >
@@ -214,8 +223,8 @@ export const SmoothAreaChart = memo(function SmoothAreaChart({
                 if (!pt) return null;
                 return (
                   <g key={`${s.key}-dot`}>
-                    <circle cx={pt.x} cy={pt.y} r="5.5" fill={s.color} fillOpacity="0.18" />
-                    <circle cx={pt.x} cy={pt.y} r="3.2" fill={s.color} stroke="var(--surface)" strokeWidth="1.5" />
+                    <circle cx={pt.x} cy={pt.y} r="6" fill={s.color} fillOpacity="0.18" />
+                    <circle cx={pt.x} cy={pt.y} r="3.4" fill={s.color} stroke="var(--surface)" strokeWidth="1.6" />
                   </g>
                 );
               })}
@@ -236,25 +245,31 @@ export const SmoothAreaChart = memo(function SmoothAreaChart({
   );
 });
 
-export const ModernBarChart = memo(function ModernBarChart({ workloads }) {
+export const ModernBarChart = memo(function ModernBarChart({ workloads, hasScalingOnly = false }) {
   const [hovered, setHovered] = useState(null);
   if (!workloads || workloads.length === 0) {
     return (
-      <div className="py-16 text-center rounded-xl bg-[var(--surface-muted)]/60">
-        <p className="text-sm font-semibold text-[var(--ink)]">No benchmark data yet</p>
+      <div className="py-12 text-center rounded-2xl bg-[var(--surface-muted)]/60">
+        <p className="text-sm font-semibold text-[var(--ink)]">
+          {hasScalingOnly ? 'Workload G selected' : 'No benchmark data yet'}
+        </p>
         <p className="text-xs text-[var(--ink-3)] mt-1">
-          Choose a workload and click <strong>Run benchmark</strong> to measure real latencies.
+          {hasScalingOnly ? (
+            <>See the multi-core scaling chart below, or run <strong>All (A–G)</strong> for single-thread comparisons.</>
+          ) : (
+            <>Choose a workload and click <strong>Run benchmark</strong> to measure real latencies.</>
+          )}
         </p>
       </div>
     );
   }
 
   const w = 940;
-  const h = 264;
-  const padL = 52;
+  const h = 268;
+  const padL = 56;
   const padR = 16;
-  const padT = 24;
-  const padB = 46;
+  const padT = 26;
+  const padB = 48;
   const innerW = w - padL - padR;
   const innerH = h - padT - padB;
   const maxVal = Math.max(
@@ -303,96 +318,97 @@ export const ModernBarChart = memo(function ModernBarChart({ workloads }) {
       </div>
 
       <div className="overflow-x-auto no-scrollbar">
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="w-full min-w-[580px] h-auto block"
-        role="img"
-        aria-label="Benchmark latency comparison chart"
-        onMouseLeave={() => setHovered(null)}
-      >
-        {[0, 0.25, 0.5, 0.75, 1].map((t) => {
-          const val = niceMax * t;
-          const y = padT + innerH - t * innerH;
-          return (
-            <g key={t}>
-              <line
-                x1={padL}
-                y1={y}
-                x2={w - padR}
-                y2={y}
-                stroke="var(--grid)"
-                strokeWidth="1"
-                strokeDasharray={t === 0 ? undefined : '3 4'}
-              />
-              <text
-                x={padL - 9}
-                y={y + 3.5}
-                textAnchor="end"
-                fontSize="10.5"
-                fill="var(--ink-3)"
-                className="font-mono tabular-nums"
-              >
-                {val.toFixed(0)} ns
-              </text>
-            </g>
-          );
-        })}
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          className="w-full min-w-[580px] h-auto block"
+          role="img"
+          aria-label="Benchmark latency comparison chart"
+          onMouseLeave={() => setHovered(null)}
+        >
+          {[0, 0.25, 0.5, 0.75, 1].map((t) => {
+            const val = niceMax * t;
+            const y = padT + innerH - t * innerH;
+            return (
+              <g key={t}>
+                <line
+                  x1={padL}
+                  y1={y}
+                  x2={w - padR}
+                  y2={y}
+                  stroke="var(--grid)"
+                  strokeWidth="1"
+                  strokeDasharray={t === 0 ? undefined : '3 4'}
+                />
+                <text
+                  x={padL - 10}
+                  y={y + 4}
+                  textAnchor="end"
+                  fontSize="11"
+                  fill="var(--ink-3)"
+                  className="font-mono tabular-nums"
+                >
+                  {val.toFixed(0)} ns
+                </text>
+              </g>
+            );
+          })}
 
-        {workloads.map((wl, idx) => {
-          const gx = padL + idx * groupW + groupW / 2;
-          const dim = hovered && hovered.id !== wl.id;
-          const series = [
-            { key: 'arenix', val: wl.arenix_median_ns, color: 'var(--series-1)' },
-            { key: 'pmr', val: wl.pmr_median_ns, color: 'var(--series-2)' },
-            { key: 'malloc', val: wl.malloc_median_ns, color: 'var(--series-3)' },
-          ];
-          return (
-            <g
-              key={wl.id}
-              onMouseEnter={() => setHovered(wl)}
-              className="cursor-pointer"
-              style={{ opacity: dim ? 0.35 : 1, transition: 'opacity 150ms ease' }}
-            >
-              {series.map((s, si) => {
-                const bh = Math.max(4, (s.val / niceMax) * innerH);
-                const bx = gx + (si - 1.5) * (barW + 4) + 2;
-                const by = padT + innerH - bh;
-                return (
-                  <g key={s.key}>
-                    <rect x={bx} y={by} width={barW} height={bh} rx="4" fill={s.color} />
-                    <text
-                      x={bx + barW / 2}
-                      y={by - 6}
-                      textAnchor="middle"
-                      fontSize="9.5"
-                      fontWeight="500"
-                      fill="var(--ink-3)"
-                      className="font-mono tabular-nums"
-                    >
-                      {Number(s.val).toFixed(1)}
-                    </text>
-                  </g>
-                );
-              })}
-              <text x={gx} y={h - 24} textAnchor="middle" fontSize="11.5" fontWeight="600" fill="var(--ink)">
-                WL-{wl.id.toUpperCase()}
-              </text>
-              <text x={gx} y={h - 9} textAnchor="middle" fontSize="10.5" fill="var(--ink-3)">
-                {shortNames[String(wl.id).toLowerCase()] || wl.name.slice(0, 14)}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+          {workloads.map((wl, idx) => {
+            const gx = padL + idx * groupW + groupW / 2;
+            const dim = hovered && hovered.id !== wl.id;
+            const series = [
+              { key: 'arenix', val: wl.arenix_median_ns, color: 'var(--series-1)' },
+              { key: 'pmr', val: wl.pmr_median_ns, color: 'var(--series-2)' },
+              { key: 'malloc', val: wl.malloc_median_ns, color: 'var(--series-3)' },
+            ];
+            return (
+              <g
+                key={wl.id}
+                onMouseEnter={() => setHovered(wl)}
+                className="cursor-pointer"
+                style={{ opacity: dim ? 0.35 : 1, transition: 'opacity 150ms ease' }}
+              >
+                {series.map((s, si) => {
+                  const bh = Math.max(5, (s.val / niceMax) * innerH);
+                  const bx = gx + (si - 1.5) * (barW + 4) + 2;
+                  const by = padT + innerH - bh;
+                  return (
+                    <g key={s.key}>
+                      <rect x={bx} y={by} width={barW} height={bh} rx="6" fill={s.color} />
+                      <text
+                        x={bx + barW / 2}
+                        y={by - 7}
+                        textAnchor="middle"
+                        fontSize="10.5"
+                        fontWeight="600"
+                        fill={si === 0 ? 'var(--accent-ink)' : 'var(--ink-2)'}
+                        className="font-mono tabular-nums"
+                      >
+                        {Number(s.val).toFixed(1)}
+                      </text>
+                    </g>
+                  );
+                })}
+                <text x={gx} y={h - 25} textAnchor="middle" fontSize="12" fontWeight="600" fill="var(--ink)">
+                  WL-{wl.id.toUpperCase()}
+                </text>
+                <text x={gx} y={h - 9} textAnchor="middle" fontSize="11" fill="var(--ink-3)">
+                  {shortNames[String(wl.id).toLowerCase()] || wl.name.slice(0, 14)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
       </div>
     </div>
   );
 });
 
 export const ScalingChart = memo(function ScalingChart({ scaling }) {
+  const [hovered, setHovered] = useState(null);
   if (!scaling || scaling.length === 0) {
     return (
-      <div className="py-10 text-center rounded-xl bg-[var(--surface-muted)]/60">
+      <div className="py-10 text-center rounded-2xl bg-[var(--surface-muted)]/60">
         <p className="text-sm font-semibold text-[var(--ink)]">No multi-core scaling data yet</p>
         <p className="text-xs text-[var(--ink-3)] mt-1">
           Run <strong>All (A–G)</strong> or <strong>G · Multi-Core</strong> to measure <code>ThreadLocalRegion</code> scaling.
@@ -402,11 +418,11 @@ export const ScalingChart = memo(function ScalingChart({ scaling }) {
   }
 
   const w = 820;
-  const h = 232;
+  const h = 236;
   const padL = 62;
   const padR = 20;
-  const padT = 22;
-  const padB = 44;
+  const padT = 24;
+  const padB = 46;
   const innerW = w - padL - padR;
   const innerH = h - padT - padB;
   const maxOps = niceAxisMax(
@@ -417,26 +433,43 @@ export const ScalingChart = memo(function ScalingChart({ scaling }) {
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-5 text-xs text-[var(--ink-2)]">
-        <span className="inline-flex items-center gap-2 font-medium">
-          <span className="w-2.5 h-2.5 rounded-full bg-[var(--series-1)]" />
-          ThreadLocalRegion <span className="text-[var(--ink-3)] font-normal">(M allocs/s, higher is better)</span>
-        </span>
-        <span className="inline-flex items-center gap-2 font-medium">
-          <span className="w-2.5 h-2.5 rounded-full bg-[var(--series-3)]" />
-          malloc + free
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-5 text-xs text-[var(--ink-2)]">
+          <span className="inline-flex items-center gap-2 font-medium">
+            <span className="w-2.5 h-2.5 rounded-full bg-[var(--series-1)]" />
+            ThreadLocalRegion <span className="text-[var(--ink-3)] font-normal">(M allocs/s, higher is better)</span>
+          </span>
+          <span className="inline-flex items-center gap-2 font-medium">
+            <span className="w-2.5 h-2.5 rounded-full bg-[var(--series-3)]" />
+            malloc + free
+          </span>
+        </div>
+
+        {hovered && (
+          <div className="inline-flex flex-wrap items-center gap-3 text-[11.5px] font-mono tabular-nums px-3 py-1 rounded-full bg-[var(--surface-muted)] text-[var(--ink)]">
+            <span className="font-sans font-semibold">{hovered.threads}T</span>
+            <span className="text-[var(--accent-ink)] font-semibold">{Number(hovered.arenix_m_ops).toFixed(1)} M/s</span>
+            <span className="text-[var(--ink-2)]">{Number(hovered.malloc_m_ops).toFixed(1)} M/s malloc</span>
+            <span className="text-[var(--ink-3)]">{Number(hovered.arenix_efficiency_pct).toFixed(0)}% eff</span>
+          </div>
+        )}
       </div>
 
       <div className="overflow-x-auto no-scrollbar">
-        <svg viewBox={`0 0 ${w} ${h}`} className="w-full min-w-[520px] h-auto block" role="img" aria-label="Multi-threaded scaling throughput chart">
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          className="w-full min-w-[520px] h-auto block"
+          role="img"
+          aria-label="Multi-threaded scaling throughput chart"
+          onMouseLeave={() => setHovered(null)}
+        >
           {[0, 0.25, 0.5, 0.75, 1].map((t) => {
             const val = maxOps * t;
             const y = padT + innerH - t * innerH;
             return (
               <g key={t}>
                 <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="var(--grid)" strokeWidth="1" strokeDasharray={t === 0 ? undefined : '3 4'} />
-                <text x={padL - 9} y={y + 3.5} textAnchor="end" fontSize="10" fill="var(--ink-3)" className="font-mono tabular-nums">
+                <text x={padL - 10} y={y + 4} textAnchor="end" fontSize="10.5" fill="var(--ink-3)" className="font-mono tabular-nums">
                   {val >= 1000 ? `${(val / 1000).toFixed(1)}G` : `${val.toFixed(0)}M`}
                 </text>
               </g>
@@ -445,24 +478,30 @@ export const ScalingChart = memo(function ScalingChart({ scaling }) {
 
           {scaling.map((pt, idx) => {
             const gx = padL + idx * groupW + groupW / 2;
-            const arxH = Math.max(4, ((pt.arenix_m_ops || 0) / maxOps) * innerH);
-            const mlcH = Math.max(4, ((pt.malloc_m_ops || 0) / maxOps) * innerH);
+            const dim = hovered && hovered.threads !== pt.threads;
+            const arxH = Math.max(5, ((pt.arenix_m_ops || 0) / maxOps) * innerH);
+            const mlcH = Math.max(5, ((pt.malloc_m_ops || 0) / maxOps) * innerH);
             const bx1 = gx - barW - 4;
             const bx2 = gx + 4;
             return (
-              <g key={pt.threads}>
-                <rect x={bx1} y={padT + innerH - arxH} width={barW} height={arxH} rx="5" fill="var(--series-1)" />
-                <text x={bx1 + barW / 2} y={padT + innerH - arxH - 6} textAnchor="middle" fontSize="9.5" fontWeight="600" fill="var(--ink-2)" className="font-mono tabular-nums">
+              <g
+                key={pt.threads}
+                onMouseEnter={() => setHovered(pt)}
+                className="cursor-pointer"
+                style={{ opacity: dim ? 0.35 : 1, transition: 'opacity 150ms ease' }}
+              >
+                <rect x={bx1} y={padT + innerH - arxH} width={barW} height={arxH} rx="6" fill="var(--series-1)" />
+                <text x={bx1 + barW / 2} y={padT + innerH - arxH - 7} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="var(--accent-ink)" className="font-mono tabular-nums">
                   {Number(pt.arenix_m_ops || 0).toFixed(0)}M
                 </text>
-                <rect x={bx2} y={padT + innerH - mlcH} width={barW} height={mlcH} rx="5" fill="var(--series-3)" />
-                <text x={bx2 + barW / 2} y={padT + innerH - mlcH - 6} textAnchor="middle" fontSize="9.5" fontWeight="500" fill="var(--ink-3)" className="font-mono tabular-nums">
+                <rect x={bx2} y={padT + innerH - mlcH} width={barW} height={mlcH} rx="6" fill="var(--series-3)" />
+                <text x={bx2 + barW / 2} y={padT + innerH - mlcH - 7} textAnchor="middle" fontSize="10.5" fontWeight="500" fill="var(--ink-2)" className="font-mono tabular-nums">
                   {Number(pt.malloc_m_ops || 0).toFixed(0)}M
                 </text>
-                <text x={gx} y={h - 22} textAnchor="middle" fontSize="11.5" fontWeight="600" fill="var(--ink)">
+                <text x={gx} y={h - 23} textAnchor="middle" fontSize="12" fontWeight="600" fill="var(--ink)">
                   {pt.threads} {pt.threads === 1 ? 'thread' : 'threads'}
                 </text>
-                <text x={gx} y={h - 7} textAnchor="middle" fontSize="10" fill="var(--ink-3)" className="font-mono tabular-nums">
+                <text x={gx} y={h - 7} textAnchor="middle" fontSize="10.5" fill="var(--ink-3)" className="font-mono tabular-nums">
                   {Number(pt.arenix_efficiency_pct || 0).toFixed(0)}% eff
                 </text>
               </g>

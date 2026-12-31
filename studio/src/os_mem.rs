@@ -89,12 +89,7 @@ mod platform {
 
     pub fn read_cgroup_memory() -> CgroupMemory {
         let current = read_u64_file("/sys/fs/cgroup/memory.current");
-        let max_raw = fs::read_to_string("/sys/fs/cgroup/memory.max").ok();
-        let max_bytes = max_raw
-            .as_deref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty() && *s != "max")
-            .and_then(|s| s.parse::<u64>().ok());
+        let max_bytes = read_u64_file("/sys/fs/cgroup/memory.max");
 
         let swap_current_bytes = read_u64_file("/sys/fs/cgroup/memory.swap.current").unwrap_or(0);
         let swap_max_bytes = read_u64_file("/sys/fs/cgroup/memory.swap.max");

@@ -69,7 +69,7 @@ jobs:
         run: |
           cmake -S . -B build-ffi -DCMAKE_BUILD_TYPE=Release
           cmake --build build-ffi -j"$(nproc)"
-          cd bindings/rust && RUSTFLAGS="-L ${PWD}/../../build-ffi -l static=arenix_core -l dylib=stdc++" cargo run --example smoke
+          cd bindings/rust && ARENIX_LIB_DIR="${PWD}/../../build-ffi" cargo run --example smoke
 
   rust-studio:
     name: React + Tailwind & Rust Arenix Studio

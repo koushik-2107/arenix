@@ -95,10 +95,6 @@ std::string detect_compiler() {
 #endif
 }
 
-std::string detect_perf_status() {
-    return arenix::detect_perf_status();
-}
-
 double percentile(const std::vector<double>& sorted, double p) {
     if (sorted.empty()) return 0.0;
     if (sorted.size() == 1) return sorted[0];
@@ -337,7 +333,6 @@ WorkloadResult run_workload(const WorkloadSpec& spec,
     std::vector<double> malloc_samples;
     std::vector<double> pmr_samples;
     std::vector<double> mimalloc_samples;
-    std::vector<double> jemalloc_samples;
     arenix_samples.reserve(reps);
     reset_samples.reserve(reps);
     malloc_samples.reserve(reps);
@@ -583,7 +578,6 @@ WorkloadResult run_workload(const WorkloadSpec& spec,
     res.malloc_ns = summarize(malloc_samples);
     res.pmr_ns = summarize(pmr_samples);
     if (!mimalloc_samples.empty()) res.mimalloc_median_ns = summarize(mimalloc_samples).median;
-    if (!jemalloc_samples.empty()) res.jemalloc_median_ns = summarize(jemalloc_samples).median;
     res.perf = last_perf;
     res.arenix_reset_ns_median = summarize(reset_samples).median;
     res.throughput_m = res.arenix_ns.median > 0.0 ? (1000.0 / res.arenix_ns.median) : 0.0;
@@ -872,7 +866,7 @@ int main(int argc, char** argv) {
                   << " (expected none|fixed|geometric2x)\n";
         return 2;
     }
-    const std::string perf_status = detect_perf_status();
+    const std::string perf_status = arenix::detect_perf_status();
 
     std::vector<WorkloadResult> results;
     for (const auto& spec : all_workloads()) {

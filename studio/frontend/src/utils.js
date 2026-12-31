@@ -24,7 +24,13 @@ export function buildConsoleText(primary, alive, ageMs, perf) {
   const bar = `[${'#'.repeat(filled)}${'.'.repeat(10 - filled)}]`;
   const speedup = m.alloc_ns > 0 ? `${(m.malloc_alloc_ns / m.alloc_ns).toFixed(1)}x` : '—';
   const pmrRatio = m.alloc_ns > 0 ? `${(m.pmr_alloc_ns / m.alloc_ns).toFixed(1)}x` : '—';
-  const perfLine = perf && perf.status === 'OK' ? 'enabled' : 'restricted (lvl=4)';
+  const lvlMatch = perf?.detail?.match(/perf_event_paranoid=(\d+)/);
+  const perfLine =
+    perf && perf.status === 'OK'
+      ? 'enabled'
+      : lvlMatch
+        ? `restricted (lvl=${lvlMatch[1]})`
+        : 'restricted';
   const stateTag = alive ? 'LIVE' : 'STALE';
   const colL = 28;
   const colR = 28;

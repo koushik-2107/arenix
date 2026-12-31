@@ -30,28 +30,32 @@ int main() {
     }
     region.rollback(cp);  // Reclaims scratch; `root` stays valid.
 
-    // 4. Plug Arenix directly into standard C++ PMR containers.
-    arenix::RegionResource pmr(region);
-    std::pmr::vector<int> values(&pmr);
-    for (int i = 0; i < 16; ++i) {
-        values.push_back(i * i);
-    }
-
-    // 5. Optionally publish a private 0600 snapshot for arenix-stat / Arenix Studio.
+    // 4. Plug Arenix directly into standard C++ PMR containers (scoped before reset!).
+    std::size_t pmr_items = 0;
     const std::string snap_path = arenix::default_telemetry_dir() + "/basic_example.json";
-    arenix::TelemetryMeta meta;
-    meta.label = "basic-example";
-    meta.workload = "example";
-    (void)arenix::write_telemetry_snapshot(region, snap_path, meta);
+    {
+        arenix::RegionResource pmr(region);
+        std::pmr::vector<int> values(&pmr);
+        for (int i = 0; i < 16; ++i) {
+            values.push_back(i * i);
+        }
+        pmr_items = values.size();
+
+        // 5. Optionally publish a private 0600 snapshot for arenix-stat / Arenix Studio.
+        arenix::TelemetryMeta meta;
+        meta.label = "basic-example";
+        meta.workload = "example";
+        (void)arenix::write_telemetry_snapshot(region, snap_path, meta);
+    }
 
     const arenix::Stats st = region.stats();
     std::cout << "root=(" << root->id << "," << root->value << "), "
-              << "pmr_items=" << values.size() << ", "
+              << "pmr_items=" << pmr_items << ", "
               << "used=" << st.used_bytes << " B, "
               << "blocks=" << st.active_blocks << ", "
               << "snapshot=" << snap_path << "\n";
 
-    // 6. Bulk reclaim all objects in one step.
+    // 6. Bulk reclaim all objects in one step (all PMR containers already destroyed).
     region.reset();
     return 0;
 }
